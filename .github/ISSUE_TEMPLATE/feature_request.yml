@@ -1,0 +1,43 @@
+name: Feature Request
+description: Propose a new capability or improvement for OpenTunnel.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for suggesting an improvement to **OpenTunnel**!
+        Please note that OpenTunnel is currently an early-stage, localhost-only desktop developer preview.
+        For security vulnerabilities, do **not** open a public issue — follow `SECURITY.md`.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem being solved
+      description: Describe the workflow gap, limitation, or pain point you encountered.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behaviour, UI change, or API improvement you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Mention any workarounds or alternative designs you considered.
+    validations:
+      required: false
+
+  - type: textarea
+    id: benefit
+    attributes:
+      label: Expected benefit
+      description: Explain who benefits from this change and any security or usability considerations.
+    validations:
+      required: true

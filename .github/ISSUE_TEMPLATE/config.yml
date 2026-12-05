@@ -1,0 +1,5 @@
+# Issue chooser configuration for OpenTunnel.
+# Security vulnerabilities must NOT be submitted via public issues; see SECURITY.md.
+# Once the public repository URL is confirmed, add a `contact_links` entry pointing
+# to the repository's Private Vulnerability Reporting / SECURITY.md page.
+blank_issues_enabled: false

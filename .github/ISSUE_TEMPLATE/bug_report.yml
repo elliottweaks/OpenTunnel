@@ -1,0 +1,118 @@
+name: Bug Report
+description: Report a bug or unexpected behaviour in OpenTunnel.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug in **OpenTunnel**.
+        - **Security vulnerabilities:** Do **not** report security vulnerabilities in public issues. Follow the private disclosure instructions in `SECURITY.md`.
+        - **Protect your secrets:** Never paste bearer tokens (`ot_...`), API keys, upstream server `env_vars` values, or private file paths into public issues.
+
+  - type: input
+    id: opentunnel_version
+    attributes:
+      label: OpenTunnel version
+      description: Version or Git commit hash (visible on the About OpenTunnel page or via `git rev-parse --short HEAD`).
+      placeholder: "e.g. 0.1.0-alpha.1 or commit hash"
+    validations:
+      required: true
+
+  - type: input
+    id: windows_version
+    attributes:
+      label: Windows version
+      description: Your operating system version and build (for example, from `winver`).
+      placeholder: "e.g. Windows 11 24H2 (Build 26100)"
+    validations:
+      required: true
+
+  - type: input
+    id: python_version
+    attributes:
+      label: Python version
+      description: Output of `python --version` inside your virtual environment.
+      placeholder: "e.g. Python 3.12.8"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation method
+      description: How OpenTunnel was installed.
+      options:
+        - Editable source install (`pip install -e .`)
+        - Development install (`pip install -e ".[dev]"`)
+        - Standard source install (`pip install .`)
+        - Other (please describe below)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Relevant component
+      description: Area of OpenTunnel affected by this bug.
+      options:
+        - Desktop GUI (Dashboard / Servers / Connections / Security / Logs / Settings / About)
+        - Local stdio MCP server lifecycle & tool discovery
+        - Streamable HTTP gateway & MCP proxy routing
+        - Authentication & Windows Credential Manager
+        - Session isolation & SSE connection monitoring
+        - Configuration storage & backups
+        - Documentation or installation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Clear, minimal steps to reproduce the issue.
+      placeholder: |
+        1. Launch OpenTunnel...
+        2. Configure...
+        3. Click...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: What actually happened instead, including exact error messages.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or non-secret diagnostics
+      description: >
+        Paste relevant Activity Logs or Settings diagnostics here.
+        WARNING: Remove all bearer tokens (`ot_...`), API keys, server `env_vars` values,
+        and personal paths before submitting.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I confirm this is not a security vulnerability (security issues belong in the private process described in SECURITY.md).
+          required: true
+        - label: I have removed all bearer tokens, API keys, credentials, and sensitive configuration values from this report.
+          required: true

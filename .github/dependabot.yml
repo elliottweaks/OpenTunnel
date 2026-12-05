@@ -1,0 +1,34 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # Keep MCP SDK constrained to the verified 2.3.x minor series; do not auto-propose
+    # minor/major bumps until private transport compatibility is manually verified.
+    ignore:
+      - dependency-name: mcp
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
+    groups:
+      dev-tooling:
+        patterns:
+          - mypy
+          - pytest*
+          - ruff
+      web-stack:
+        patterns:
+          - starlette
+          - uvicorn
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"

@@ -5,14 +5,23 @@ build-backend = "hatchling.build"
 [project]
 name = "opentunnel"
 version = "0.1.0.dev0"
-description = "Open-source desktop application for managing, connecting, and securely exposing Model Context Protocol (MCP) servers."
+description = "Open-source desktop application for managing local stdio Model Context Protocol (MCP) servers and exposing them via an authenticated localhost Streamable HTTP gateway."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
 authors = [
     { name = "OpenTunnel Contributors" },
 ]
-keywords = ["mcp", "model-context-protocol", "desktop", "pyside6", "gateway"]
+keywords = [
+    "mcp",
+    "model-context-protocol",
+    "mcp-gateway",
+    "desktop",
+    "pyside6",
+    "streamable-http",
+    "localhost",
+    "security",
+]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Environment :: Win32 (MS Windows)",
@@ -24,6 +33,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
+    "Topic :: Security",
     "Topic :: Software Development",
     "Topic :: System :: Networking",
 ]

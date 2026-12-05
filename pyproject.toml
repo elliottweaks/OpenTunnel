@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "opentunnel"
-version = "0.1.0.dev0"
+version = "0.1.0a1"
 description = "Open-source desktop application for managing local stdio Model Context Protocol (MCP) servers and exposing them via an authenticated localhost Streamable HTTP gateway."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -23,7 +23,7 @@ keywords = [
     "security",
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Environment :: Win32 (MS Windows)",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",

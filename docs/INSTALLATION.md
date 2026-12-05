@@ -1,6 +1,6 @@
 # Installing and Using OpenTunnel
 
-> **Release status:** Early developer preview (`v0.1.0.dev0`). Standalone Windows installers and PyInstaller executables are **not yet available**. OpenTunnel is currently installed and run from source using Python 3.12+.
+> **Release status:** Early developer preview (`v0.1.0-alpha.1` / package version `0.1.0a1`). Standalone Windows installers and PyInstaller executables are **not yet available**. OpenTunnel is currently installed and run from source using Python 3.12+.
 
 ---
 

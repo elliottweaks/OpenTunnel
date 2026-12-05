@@ -2,7 +2,7 @@
 
 OpenTunnel is an open-source Windows desktop application for managing local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) stdio servers and exposing their tools through an authenticated, localhost-only Streamable HTTP gateway.
 
-> **Early Developer Preview (`v0.1.0.dev0` — targeting `v0.1.0-alpha.1`):**
+> **Early Developer Preview (`v0.1.0-alpha.1` / package version `0.1.0a1`):**
 > OpenTunnel is under active development, has **not** undergone an independent external security audit, and is **not** recommended for production use. Standalone Windows executables/installers (PyInstaller) are **not yet available**; installation currently requires Python 3.12+ from source.
 
 ---

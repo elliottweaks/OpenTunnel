@@ -1,6 +1,6 @@
 # Security Policy
 
-> **Important Notice:** OpenTunnel (`v0.1.0.dev0`) is an **early-stage open-source developer preview**. It has **not** undergone an independent external security audit and is **not** production-ready.
+> **Important Notice:** OpenTunnel (`v0.1.0-alpha.1` / `0.1.0a1`) is an **early-stage open-source developer preview**. It has **not** undergone an independent external security audit and is **not** production-ready.
 
 ---
 

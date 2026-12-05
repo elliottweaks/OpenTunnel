@@ -26,7 +26,7 @@ class DiscoveredTool:
 
 @dataclass(frozen=True, slots=True)
 class DiscoveredResource:
-    """Discovered MCP resource metadata (designed into architecture for Phase 4+)."""
+    """Discovered MCP resource metadata (reserved for future resource proxying)."""
 
     uri: str
     name: str
@@ -36,7 +36,7 @@ class DiscoveredResource:
 
 @dataclass(frozen=True, slots=True)
 class DiscoveredPrompt:
-    """Discovered MCP prompt metadata (designed into architecture for Phase 4+)."""
+    """Discovered MCP prompt metadata (reserved for future prompt proxying)."""
 
     name: str
     description: str = ""

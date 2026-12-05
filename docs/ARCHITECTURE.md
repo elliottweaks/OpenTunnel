@@ -1,6 +1,6 @@
 # OpenTunnel Architecture
 
-This document describes the **actual implemented architecture** of OpenTunnel (`v0.1.0.dev0`).
+This document describes the **actual implemented architecture** of OpenTunnel (`v0.1.0-alpha.1` / `0.1.0a1`).
 
 ---
 

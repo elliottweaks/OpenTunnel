@@ -1,4 +1,4 @@
-"""Dashboard page displaying live OpenTunnel application state and quick actions."""
+"""Dashboard page displaying live OpenTunnel application, gateway, and server state."""
 
 from __future__ import annotations
 
@@ -15,27 +15,46 @@ from PySide6.QtWidgets import (
 )
 
 from opentunnel.application.events import AppState
+from opentunnel.core.connection_manager import ConnectionManager
 from opentunnel.gui.widgets.status_card import StatusCard, StatusTone
+from opentunnel.logging.logger import redact_sensitive_text
 
 
 class DashboardPage(QWidget):
-    """Main overview page backed exclusively by real AppState values."""
+    """Main overview page backed exclusively by real AppState and ConnectionManager values."""
 
     navigate_requested = Signal(str)
     add_server_requested = Signal()
+    start_gateway_requested = Signal()
+    stop_gateway_requested = Signal()
 
-    def __init__(self, state: AppState, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        state: AppState,
+        connection_manager: ConnectionManager,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("SectionPage")
         self._state = state
+        self._connection_manager = connection_manager
 
         self._gateway_card: StatusCard
         self._servers_card: StatusCard
         self._connections_card: StatusCard
+        self._sse_card: StatusCard
         self._health_card: StatusCard
         self._address_card: StatusCard
         self._events_card: QFrame
         self._events_container: QVBoxLayout
+        self.gateway_error_banner: QLabel
+
+        self.start_gateway_btn: QPushButton
+        self.stop_gateway_btn: QPushButton
+        self.add_server_btn: QPushButton
+        self.manage_servers_btn: QPushButton
+        self.view_logs_btn: QPushButton
+        self.open_settings_btn: QPushButton
 
         self._build_ui()
         self.refresh()
@@ -55,7 +74,10 @@ class DashboardPage(QWidget):
         layout.setContentsMargins(32, 28, 32, 28)
         layout.setSpacing(22)
 
-        # Page header
+        # Page header with Start / Stop Gateway controls
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+
         header = QVBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
@@ -64,7 +86,8 @@ class DashboardPage(QWidget):
         title.setObjectName("SectionTitle")
 
         subtitle = QLabel(
-            "Live overview of gateway status, configured MCP servers, health, and recent events.",
+            "Live overview of gateway status, configured MCP servers, active sessions, "
+            "SSE streams, and recent events.",
             content,
         )
         subtitle.setObjectName("SectionSubtitle")
@@ -72,28 +95,53 @@ class DashboardPage(QWidget):
 
         header.addWidget(title)
         header.addWidget(subtitle)
-        layout.addLayout(header)
+
+        gw_controls = QHBoxLayout()
+        gw_controls.setSpacing(8)
+
+        self.start_gateway_btn = QPushButton("Start Gateway", content)
+        self.start_gateway_btn.setObjectName("PrimaryButton")
+        self.start_gateway_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.start_gateway_btn.clicked.connect(self.start_gateway_requested.emit)
+
+        self.stop_gateway_btn = QPushButton("Stop Gateway", content)
+        self.stop_gateway_btn.setObjectName("DangerButton")
+        self.stop_gateway_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_gateway_btn.clicked.connect(self.stop_gateway_requested.emit)
+
+        gw_controls.addWidget(self.start_gateway_btn)
+        gw_controls.addWidget(self.stop_gateway_btn)
+
+        header_row.addLayout(header, stretch=1)
+        header_row.addLayout(gw_controls)
+        layout.addLayout(header_row)
+
+        # Gateway error banner (shown only when a genuine error occurs)
+        self.gateway_error_banner = QLabel("", content)
+        self.gateway_error_banner.setObjectName("ErrorBanner")
+        self.gateway_error_banner.setWordWrap(True)
+        self.gateway_error_banner.hide()
+        layout.addWidget(self.gateway_error_banner)
 
         # Status cards grid
         cards_grid = QGridLayout()
         cards_grid.setHorizontalSpacing(14)
         cards_grid.setVerticalSpacing(14)
 
-        self._gateway_card = StatusCard(
-            "Gateway Status", "Stopped", "Not started (Phase 4)", parent=content
-        )
+        self._gateway_card = StatusCard("Gateway Status", "Stopped", "Inactive", parent=content)
         self._servers_card = StatusCard(
             "Configured Servers", "0", "No MCP servers added", parent=content
         )
         self._connections_card = StatusCard(
-            "Active Connections", "0", "Gateway inactive", parent=content
+            "Active MCP Sessions", "0", "Gateway inactive", parent=content
         )
+        self._sse_card = StatusCard("Active SSE Streams", "0", "0 open streams", parent=content)
         self._health_card = StatusCard(
             "Server Health", "Idle", "No servers configured", parent=content
         )
         self._address_card = StatusCard(
             "Listening Address",
-            self._state.settings.gateway.listening_address,
+            self._state.gateway_listening_address,
             "Localhost only — Inactive",
             parent=content,
         )
@@ -101,8 +149,9 @@ class DashboardPage(QWidget):
         cards_grid.addWidget(self._gateway_card, 0, 0)
         cards_grid.addWidget(self._servers_card, 0, 1)
         cards_grid.addWidget(self._connections_card, 0, 2)
-        cards_grid.addWidget(self._health_card, 1, 0)
-        cards_grid.addWidget(self._address_card, 1, 1, 1, 2)
+        cards_grid.addWidget(self._sse_card, 1, 0)
+        cards_grid.addWidget(self._health_card, 1, 1)
+        cards_grid.addWidget(self._address_card, 1, 2)
         cards_grid.setColumnStretch(0, 1)
         cards_grid.setColumnStretch(1, 1)
         cards_grid.setColumnStretch(2, 1)
@@ -183,16 +232,41 @@ class DashboardPage(QWidget):
         outer.addWidget(scroll)
 
     def refresh(self) -> None:
-        """Synchronize all dashboard cards and recent events from AppState."""
+        """Synchronize all dashboard cards, gateway controls, and recent events."""
         servers = self._state.servers()
         total_servers = len(servers)
         enabled_servers = sum(1 for server in servers if server.enabled)
         running_servers = self._state.running_server_count
+        gw_state = self._state.gateway_state
+        mon = self._connection_manager.snapshot()
 
-        if self._state.gateway_running:
+        if gw_state == "running":
             self._gateway_card.update_status("Running", "Streamable HTTP active", tone="ok")
+        elif gw_state == "starting":
+            self._gateway_card.update_status(
+                "Starting...", "Binding localhost socket", tone="accent"
+            )
+        elif gw_state == "stopping":
+            self._gateway_card.update_status("Stopping...", "Closing active sessions", tone="warn")
+        elif gw_state == "error":
+            self._gateway_card.update_status("Error", "See error banner above", tone="error")
         else:
-            self._gateway_card.update_status("Stopped", "Not started (Phase 4)", tone="neutral")
+            auth_note = (
+                "Ready to start"
+                if self._state.auth_token_configured
+                else "Generate a token in Security first"
+            )
+            self._gateway_card.update_status("Stopped", auth_note, tone="neutral")
+
+        is_busy = gw_state in ("starting", "stopping")
+        self.start_gateway_btn.setEnabled(gw_state in ("stopped", "error") and not is_busy)
+        self.stop_gateway_btn.setEnabled(gw_state == "running")
+
+        if self._state.gateway_error:
+            self.gateway_error_banner.setText(redact_sensitive_text(self._state.gateway_error))
+            self.gateway_error_banner.show()
+        else:
+            self.gateway_error_banner.hide()
 
         if total_servers == 0:
             self._servers_card.update_status("0", "No MCP servers configured", tone="neutral")
@@ -222,16 +296,28 @@ class DashboardPage(QWidget):
                 tone=health_tone,
             )
 
-        active_conns = self._state.active_connections
+        active_sessions = len(mon.active_sessions)
+        total_reqs = mon.http_metrics.total_requests
         self._connections_card.update_status(
-            str(active_conns),
-            "Active MCP sessions" if self._state.gateway_running else "Gateway inactive",
-            tone="ok" if active_conns > 0 else "neutral",
+            str(active_sessions),
+            f"{total_reqs} HTTP request(s) handled"
+            if self._state.gateway_running or total_reqs > 0
+            else "Gateway inactive",
+            tone="ok" if active_sessions > 0 else "neutral",
         )
 
-        addr_state = "Listening" if self._state.gateway_running else "Localhost only — Inactive"
+        active_sse = mon.active_sse_streams
+        self._sse_card.update_status(
+            str(active_sse),
+            "Live event stream(s) open" if active_sse > 0 else "No open SSE streams",
+            tone="ok" if active_sse > 0 else "neutral",
+        )
+
+        addr_state = (
+            "Listening (127.0.0.1)" if self._state.gateway_running else "Localhost only — Inactive"
+        )
         self._address_card.update_status(
-            self._state.settings.gateway.listening_address,
+            self._state.gateway_listening_address,
             addr_state,
             tone="ok" if self._state.gateway_running else "neutral",
         )
@@ -297,8 +383,13 @@ class DashboardPage(QWidget):
 
     @property
     def connections_card(self) -> StatusCard:
-        """Expose active connections status card for inspection and testing."""
+        """Expose active MCP sessions status card for inspection and testing."""
         return self._connections_card
+
+    @property
+    def sse_card(self) -> StatusCard:
+        """Expose active SSE streams status card for inspection and testing."""
+        return self._sse_card
 
     @property
     def listening_address_card(self) -> StatusCard:

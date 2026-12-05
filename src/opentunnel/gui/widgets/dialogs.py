@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -434,6 +436,140 @@ class ConfirmRemoveDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
 
         confirm_btn = QPushButton("Remove Server", self)
+        confirm_btn.setObjectName("DangerButton")
+        confirm_btn.clicked.connect(self.accept)
+
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(confirm_btn)
+
+        layout.addWidget(title)
+        layout.addWidget(body)
+        layout.addLayout(btn_row)
+
+
+class TokenRevealDialog(QDialog):
+    """One-time modal revealing a newly generated or rotated bearer token.
+
+    Clears all in-memory widget copies of the plaintext token as soon as the dialog closes
+    so the secret is never retained or re-displayed in the UI.
+    """
+
+    def __init__(
+        self,
+        title: str,
+        plaintext_token: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(520)
+        self.setModal(True)
+
+        self._token: str = plaintext_token
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(14)
+
+        heading = QLabel(title, self)
+        heading.setObjectName("CardTitle")
+
+        warning = QLabel(
+            "Copy this bearer token now. OpenTunnel stores only a salted SHA-256 digest in "
+            "Windows Credential Manager — once you close this dialog, the plaintext token "
+            "cannot be recovered or displayed again.",
+            self,
+        )
+        warning.setObjectName("ErrorBanner")
+        warning.setWordWrap(True)
+
+        self.token_field = QLineEdit(plaintext_token, self)
+        self.token_field.setReadOnly(True)
+        self.token_field.setObjectName("MonospaceMuted")
+
+        self.copy_status_label = QLabel("", self)
+        self.copy_status_label.setObjectName("InfoBanner")
+        self.copy_status_label.hide()
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+
+        self.copy_button = QPushButton("Copy Token", self)
+        self.copy_button.setObjectName("PrimaryButton")
+        self.copy_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_button.clicked.connect(self.copy_token)
+
+        self.close_button = QPushButton("Done", self)
+        self.close_button.setObjectName("SecondaryButton")
+        self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_button.clicked.connect(self.accept)
+
+        btn_row.addWidget(self.copy_button)
+        btn_row.addStretch()
+        btn_row.addWidget(self.close_button)
+
+        layout.addWidget(heading)
+        layout.addWidget(warning)
+        layout.addWidget(self.token_field)
+        layout.addWidget(self.copy_status_label)
+        layout.addLayout(btn_row)
+
+    def copy_token(self) -> None:
+        """Copy the newly created token to the system clipboard."""
+        clipboard = QApplication.clipboard()
+        if clipboard is not None and self._token:
+            clipboard.setText(self._token)
+            self.copy_status_label.setText("Bearer token copied to clipboard.")
+            self.copy_status_label.show()
+
+    def _clear_secret(self) -> None:
+        self._token = ""
+        self.token_field.clear()
+
+    def done(self, result: int) -> None:
+        """Scrub plaintext token before closing the dialog."""
+        self._clear_secret()
+        super().done(result)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        """Scrub plaintext token if dismissed via window close button."""
+        self._clear_secret()
+        super().closeEvent(event)
+
+
+class ConfirmRevokeDialog(QDialog):
+    """Confirmation dialog before revoking the active gateway bearer token."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Revoke Gateway Token")
+        self.setMinimumWidth(440)
+        self.setModal(True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(14)
+
+        title = QLabel("Revoke gateway authentication token?", self)
+        title.setObjectName("CardTitle")
+
+        body = QLabel(
+            "Revoking the token will immediately stop the local HTTP gateway, terminate all "
+            "active MCP sessions and SSE streams, and remove the stored digest from Windows "
+            "Credential Manager.",
+            self,
+        )
+        body.setObjectName("CardBody")
+        body.setWordWrap(True)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+
+        cancel_btn = QPushButton("Cancel", self)
+        cancel_btn.setObjectName("SecondaryButton")
+        cancel_btn.clicked.connect(self.reject)
+
+        confirm_btn = QPushButton("Revoke Token", self)
         confirm_btn.setObjectName("DangerButton")
         confirm_btn.clicked.connect(self.accept)
 

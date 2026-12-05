@@ -13,6 +13,7 @@ from opentunnel.configuration.storage import ConfigStorage
 from opentunnel.gui.icons import create_app_icon
 from opentunnel.gui.main_window import MainWindow
 from opentunnel.gui.theme import build_stylesheet
+from opentunnel.security.credentials import KeyringCredentialStore
 
 
 def create_application(argv: Sequence[str] | None = None) -> QApplication:
@@ -33,7 +34,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Launch the OpenTunnel desktop GUI and return the process exit code."""
     app = create_application(argv)
     state = AppState(storage=ConfigStorage())
-    window = MainWindow(state=state)
+    credential_store = KeyringCredentialStore()
+    window = MainWindow(state=state, credential_store=credential_store)
     if state.settings.start_minimized:
         window.showMinimized()
     else:

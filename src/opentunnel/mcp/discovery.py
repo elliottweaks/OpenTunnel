@@ -13,13 +13,14 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class DiscoveredTool:
-    """Discovered MCP tool preserving its original input schema verbatim."""
+    """Discovered MCP tool preserving its original metadata and schemas verbatim."""
 
     name: str
     description: str
     input_schema: dict[str, Any]
     output_schema: dict[str, Any] | None = None
     title: str | None = None
+    annotations: dict[str, Any] | None = None
     schema_warnings: tuple[str, ...] = ()
 
 
@@ -121,6 +122,11 @@ async def discover_capabilities(
                     if tool.output_schema is not None
                     else None
                 )
+                preserved_annotations = (
+                    tool.annotations.model_dump(mode="json", by_alias=True, exclude_none=True)
+                    if tool.annotations is not None
+                    else None
+                )
                 discovered_tools.append(
                     DiscoveredTool(
                         name=tool.name,
@@ -128,6 +134,7 @@ async def discover_capabilities(
                         description=tool.description or "",
                         input_schema=preserved_input,
                         output_schema=preserved_output,
+                        annotations=preserved_annotations,
                         schema_warnings=inspect_input_schema_warnings(preserved_input),
                     )
                 )

@@ -79,9 +79,9 @@ class AboutPage(QWidget):
         overview_body.setWordWrap(True)
 
         phase_note = QLabel(
-            "Current development stage: Phase 3 — MCP Server Management. Local stdio MCP "
-            "server lifecycle, tool discovery, and persistent configuration are active; the "
-            "authenticated Streamable HTTP gateway is planned for Phase 4.",
+            "Current development stage: Phase 4 — Authenticated MCP Streamable HTTP Gateway. "
+            "Local stdio MCP servers, Windows Credential Manager bearer tokens, Streamable HTTP "
+            "routing, and live connection monitoring are active.",
             overview_card,
         )
         phase_note.setObjectName("CardMeta")

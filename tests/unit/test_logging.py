@@ -9,7 +9,8 @@ def test_redact_sensitive_text_masks_tokens_and_passwords() -> None:
     """Common bearer/basic tokens, quoted/unquoted key-value secrets, and extra values redact."""
     raw = (
         "Authorization: Bearer super_secret_token_123 password=myPass123 api_key:abc999 "
-        "{\"token\": \"json_tok_456\", 'secret': 'single_sec_789'} custom_val_secret_000"
+        "{\"token\": \"json_tok_456\", 'secret': 'single_sec_789'} custom_val_secret_000 "
+        "ot_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
     )
     redacted = redact_sensitive_text(raw, extra_values=("custom_val_secret_000",))
 
@@ -20,6 +21,7 @@ def test_redact_sensitive_text_masks_tokens_and_passwords() -> None:
         "json_tok_456",
         "single_sec_789",
         "custom_val_secret_000",
+        "ot_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
     ):
         assert forbidden not in redacted
     assert "Bearer [REDACTED]" in redacted

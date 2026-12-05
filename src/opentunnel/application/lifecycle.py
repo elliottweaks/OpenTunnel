@@ -7,22 +7,32 @@ import contextlib
 import threading
 from collections.abc import Coroutine
 from concurrent.futures import Future
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from opentunnel.core.server_manager import ServerManager
+
+if TYPE_CHECKING:
+    from opentunnel.gateway.server import GatewayServer
 
 T = TypeVar("T")
 
 
 class AsyncRuntimeBridge:
-    """Hosts a single background asyncio event loop for subprocess and MCP operations.
+    """Hosts a single background asyncio event loop for subprocess, MCP, and gateway tasks.
 
-    Using one dedicated asyncio thread keeps the PySide6 GUI thread fully
-    responsive and avoids conflicting event loops.
+    Shutdown order is strictly enforced:
+    1. Gateway shutdown (stops accepting requests & closes active MCP/SSE sessions)
+    2. Upstream MCP server shutdown (terminates all stdio child processes)
+    3. Asyncio runtime thread shutdown
     """
 
-    def __init__(self, server_manager: ServerManager) -> None:
+    def __init__(
+        self,
+        server_manager: ServerManager,
+        gateway_server: GatewayServer | None = None,
+    ) -> None:
         self._server_manager = server_manager
+        self._gateway_server = gateway_server
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -75,7 +85,7 @@ class AsyncRuntimeBridge:
         return asyncio.run_coroutine_threadsafe(coro, self._loop)
 
     def shutdown(self, *, timeout_seconds: float = 10.0) -> None:
-        """Gracefully stop all running MCP servers and shut down the asyncio thread."""
+        """Gracefully stop gateway, then all MCP servers, then the asyncio runtime thread."""
         with self._lock:
             if self._closed:
                 return
@@ -85,7 +95,7 @@ class AsyncRuntimeBridge:
 
         if loop is not None and loop.is_running():
             stop_future = asyncio.run_coroutine_threadsafe(
-                self._server_manager.stop_all(),
+                self._ordered_shutdown(),
                 loop,
             )
             with contextlib.suppress(Exception):
@@ -94,3 +104,9 @@ class AsyncRuntimeBridge:
 
         if thread is not None and thread.is_alive():
             thread.join(timeout=timeout_seconds)
+
+    async def _ordered_shutdown(self) -> None:
+        if self._gateway_server is not None:
+            with contextlib.suppress(Exception):
+                await self._gateway_server.stop(reason="application_shutdown")
+        await self._server_manager.stop_all()

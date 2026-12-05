@@ -29,7 +29,10 @@ classifiers = [
 ]
 dependencies = [
     "PySide6>=6.12.0,<7.0.0",
+    "keyring>=25.0.0,<26.0.0",
     "mcp>=2.0.0,<3.0.0",
+    "starlette>=0.48.0,<2.0.0",
+    "uvicorn>=0.31.1,<1.0.0",
 ]
 
 [project.optional-dependencies]

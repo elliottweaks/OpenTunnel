@@ -130,7 +130,7 @@ def test_connections_and_security_pages_show_honest_phase2_state(qtbot: QtBot) -
 
     window.navigate_to("security")
     sec = window.security_page
-    assert not sec.generate_token_btn.isEnabled()
+    assert sec.generate_token_btn.isEnabled()
     assert not sec.rotate_token_btn.isEnabled()
     assert not sec.revoke_token_btn.isEnabled()
 

@@ -19,6 +19,7 @@ _SEVERITY_RANK: dict[LogLevel, int] = {
 }
 
 _AUTH_HEADER_PATTERN = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9\-._~+/]+=*")
+_OPENTUNNEL_TOKEN_PATTERN = re.compile(r"\bot_[A-Za-z0-9_-]{16,}\b")
 _QUOTED_SECRET_PATTERN = re.compile(
     r"""(?i)(["']?\b(?:token|password|passwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token)\b["']?"""
     r"""\s*[:=]\s*)(["'])([^"']+)\2"""
@@ -30,8 +31,9 @@ _UNQUOTED_SECRET_PATTERN = re.compile(
 
 
 def redact_sensitive_text(message: str, *, extra_values: Iterable[str] = ()) -> str:
-    """Redact common credential patterns (quoted or unquoted) and extra secret values."""
+    """Redact common credential patterns (quoted or unquoted), ot_ tokens, and extra values."""
     redacted = _AUTH_HEADER_PATTERN.sub(r"\1 [REDACTED]", message)
+    redacted = _OPENTUNNEL_TOKEN_PATTERN.sub("[REDACTED]", redacted)
     redacted = _QUOTED_SECRET_PATTERN.sub(r"\1\2[REDACTED]\2", redacted)
     redacted = _UNQUOTED_SECRET_PATTERN.sub(r"\1\2[REDACTED]", redacted)
     for raw in extra_values:

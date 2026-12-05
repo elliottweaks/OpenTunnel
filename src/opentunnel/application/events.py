@@ -45,14 +45,18 @@ class AppState:
             min_level=self._settings.logging.level,
         )
 
-        # Genuine runtime state (gateway updated in Phase 4)
+        # Genuine runtime state
         self._gateway_running = False
+        self._gateway_state = "stopped"
+        self._gateway_error: str | None = None
+        self._gateway_listening_address: str | None = None
         self._active_connections = 0
         self._auth_token_configured = False
 
         self._servers_listeners: list[StateCallback] = []
         self._settings_listeners: list[StateCallback] = []
         self._runtime_listeners: list[StateCallback] = []
+        self._gateway_listeners: list[StateCallback] = []
 
         if self._storage is not None and settings is None:
             self._load_from_storage()
@@ -108,16 +112,73 @@ class AppState:
             return self._gateway_running
 
     @property
+    def gateway_state(self) -> str:
+        """Return current lifecycle state of the HTTP gateway."""
+        with self._lock:
+            return self._gateway_state
+
+    @property
+    def gateway_error(self) -> str | None:
+        """Return last gateway startup or runtime error, if any."""
+        with self._lock:
+            return self._gateway_error
+
+    @property
+    def gateway_listening_address(self) -> str:
+        """Return active listening address if running, else configured address."""
+        with self._lock:
+            if self._gateway_running and self._gateway_listening_address:
+                return self._gateway_listening_address
+            return self._settings.gateway.listening_address
+
+    def set_gateway_status(
+        self,
+        *,
+        running: bool,
+        state: str,
+        error: str | None = None,
+        listening_address: str | None = None,
+    ) -> None:
+        """Update real gateway runtime state and notify observers."""
+        with self._lock:
+            self._gateway_running = running
+            self._gateway_state = state
+            self._gateway_error = error
+            self._gateway_listening_address = listening_address if running else None
+            listeners = tuple(self._gateway_listeners)
+        self._notify(listeners)
+
+    @property
     def active_connections(self) -> int:
         """Return count of currently active MCP client connections."""
         with self._lock:
             return self._active_connections
+
+    def set_active_connections(self, count: int) -> None:
+        """Update real active MCP session count and notify observers."""
+        with self._lock:
+            self._active_connections = max(0, count)
+            listeners = tuple(self._gateway_listeners)
+        self._notify(listeners)
 
     @property
     def auth_token_configured(self) -> bool:
         """Return True only when an authentication token is stored in the OS keyring."""
         with self._lock:
             return self._auth_token_configured
+
+    def set_auth_token_configured(self, configured: bool) -> None:
+        """Update real authentication token configuration status and notify observers."""
+        with self._lock:
+            self._auth_token_configured = configured
+            listeners = tuple(self._gateway_listeners)
+        self._notify(listeners)
+
+    def on_gateway_changed(self, callback: StateCallback) -> None:
+        """Subscribe to gateway runtime, auth status, or connection count changes."""
+        with self._lock:
+            if callback not in self._gateway_listeners:
+                self._gateway_listeners.append(callback)
 
     def runtime_info(self, server_id: str) -> ServerRuntimeInfo:
         """Return live runtime status for a configured server."""
@@ -233,6 +294,7 @@ class AppState:
                 self._servers_listeners,
                 self._settings_listeners,
                 self._runtime_listeners,
+                self._gateway_listeners,
             ):
                 if callback in channel:
                     channel.remove(callback)

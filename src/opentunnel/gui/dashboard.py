@@ -206,10 +206,19 @@ class DashboardPage(QWidget):
                 f"{enabled_servers} enabled of {total_servers} {noun}",
                 tone="accent",
             )
-            health_tone: StatusTone = "ok" if running_servers > 0 else "neutral"
+            healthy_servers = self._state.healthy_server_count
+            if running_servers == 0:
+                health_tone: StatusTone = "neutral"
+                health_sub = "All configured servers stopped"
+            elif healthy_servers == running_servers:
+                health_tone = "ok"
+                health_sub = f"{healthy_servers} healthy"
+            else:
+                health_tone = "warn"
+                health_sub = f"{healthy_servers} of {running_servers} healthy"
             self._health_card.update_status(
                 f"{running_servers} / {total_servers} running",
-                "Process management enabled in Phase 3" if running_servers == 0 else "Active",
+                health_sub,
                 tone=health_tone,
             )
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import RLock
@@ -18,17 +18,26 @@ _SEVERITY_RANK: dict[LogLevel, int] = {
     "ERROR": 40,
 }
 
-_BEARER_PATTERN = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9\-._~+/]+=*")
-_KEY_VALUE_SECRET_PATTERN = re.compile(
+_AUTH_HEADER_PATTERN = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9\-._~+/]+=*")
+_QUOTED_SECRET_PATTERN = re.compile(
+    r"""(?i)(["']?\b(?:token|password|passwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token)\b["']?"""
+    r"""\s*[:=]\s*)(["'])([^"']+)\2"""
+)
+_UNQUOTED_SECRET_PATTERN = re.compile(
     r"(?i)\b(token|password|passwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token)"
     r"(\s*[:=]\s*)([^\s,;\"']+)"
 )
 
 
-def redact_sensitive_text(message: str) -> str:
-    """Redact common credential and token patterns from log messages."""
-    redacted = _BEARER_PATTERN.sub(r"\1 [REDACTED]", message)
-    return _KEY_VALUE_SECRET_PATTERN.sub(r"\1\2[REDACTED]", redacted)
+def redact_sensitive_text(message: str, *, extra_values: Iterable[str] = ()) -> str:
+    """Redact common credential patterns (quoted or unquoted) and extra secret values."""
+    redacted = _AUTH_HEADER_PATTERN.sub(r"\1 [REDACTED]", message)
+    redacted = _QUOTED_SECRET_PATTERN.sub(r"\1\2[REDACTED]\2", redacted)
+    redacted = _UNQUOTED_SECRET_PATTERN.sub(r"\1\2[REDACTED]", redacted)
+    for raw in extra_values:
+        if len(raw) >= 6 and raw in redacted:
+            redacted = redacted.replace(raw, "[REDACTED]")
+    return redacted
 
 
 @dataclass(frozen=True, slots=True)

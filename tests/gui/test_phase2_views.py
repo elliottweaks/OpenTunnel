@@ -92,7 +92,7 @@ def test_server_details_dialog_hides_env_values(qtbot: QtBot) -> None:
 
 
 def test_servers_page_renders_cards_and_links_to_logs(qtbot: QtBot) -> None:
-    """Servers page renders ServerCard widgets with Phase 2 process controls disabled."""
+    """Servers page renders ServerCard widgets with appropriate stopped-state controls."""
     state = AppState()
     window = MainWindow(state=state)
     qtbot.addWidget(window)
@@ -107,7 +107,7 @@ def test_servers_page_renders_cards_and_links_to_logs(qtbot: QtBot) -> None:
     assert len(cards) == 1
     card = cards[0]
     assert card.server_id == added.server_id
-    assert not card.start_button.isEnabled()
+    assert card.start_button.isEnabled()
     assert not card.stop_button.isEnabled()
     assert not card.restart_button.isEnabled()
 

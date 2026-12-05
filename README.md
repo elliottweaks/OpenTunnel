@@ -2,8 +2,8 @@
 
 OpenTunnel is an open-source desktop application for managing, connecting, and securely exposing Model Context Protocol (MCP) servers.
 
-> **Project status:** Early development (`v0.1.0.dev0` — Phase 2: GUI Foundation).
-> The desktop GUI architecture, navigation sidebar, all seven section views (Dashboard, Servers, Connections, Security, Activity Logs, Settings, About OpenTunnel), validated in-memory configuration models, and secret-safe activity logging are implemented. MCP subprocess execution (Phase 3), Streamable HTTP gateway hosting & OS keyring authentication (Phase 4), and persistent disk configuration are scheduled for upcoming phases.
+> **Project status:** Early development (`v0.1.0.dev0` — Phase 3: MCP Server Management).
+> OpenTunnel currently implements the PySide6 desktop GUI, persistent atomic JSON configuration storage with backup/restore, local stdio MCP server lifecycle management (start, stop, restart, health checks, unexpected termination detection), official MCP Python SDK session initialization, verbatim tool discovery, and tool invocation. The authenticated Streamable HTTP gateway and OS keyring credential storage are scheduled for Phase 4.
 
 ## Requirements
 
@@ -35,6 +35,15 @@ Or using the installed GUI entry point:
 opentunnel
 ```
 
+## Trying the Example MCP Server
+
+A genuine stdio MCP server built with the official MCP Python SDK is included at `examples/example_mcp_server.py`. To register it in OpenTunnel:
+
+1. Open the **Servers** section and click **Add Server**.
+2. Set **Executable** to your virtual environment Python path (e.g. `.\.venv\Scripts\python.exe`).
+3. Add `examples/example_mcp_server.py` under **Arguments** and set **Working Directory** to your repository folder.
+4. Save and click **Start** to initialize the MCP session and inspect discovered tools (`echo`, `add_numbers`, `server_info`, `failing_tool`).
+
 ## Running Quality Checks
 
 ```powershell
@@ -48,21 +57,21 @@ mypy
 
 ```text
 src/opentunnel/
-├── application/     # Decoupled application state and event observer hub
-├── configuration/   # Typed configuration models and validation rules
-├── core/            # Server, process, connection, and health management (Phase 3)
+├── application/     # Decoupled application state, observers, and background asyncio runtime
+├── configuration/   # Typed configuration models, validation, atomic JSON storage, backup/restore
+├── core/            # Server lifecycle manager, runtime state models, periodic health monitor
 ├── gateway/         # Authenticated Streamable HTTP gateway (Phase 4)
 ├── gui/             # PySide6 desktop interface (Dashboard, Servers, Connections, Security, Logs, Settings, About)
 │   └── widgets/     # Reusable sidebar, status cards, server cards, and modal dialogs
 ├── logging/         # Structured, secret-safe activity log store
-├── mcp/             # Official MCP SDK client, transports, discovery, proxy (Phase 3)
+├── mcp/             # Official MCP SDK stdio transport, session client, and tool discovery
 ├── security/        # Authentication, OS keyring credentials, permissions (Phase 4)
 └── main.py          # Application entry point
 ```
 
 ## Security Notice
 
-OpenTunnel is under active initial development and is **not** ready for production use. Do not expose any local development builds to untrusted networks.
+OpenTunnel is under active development and is **not** ready for production use. Every configured MCP server runs as a local subprocess with your OS user permissions; only configure servers you trust.
 
 ## Licence
 

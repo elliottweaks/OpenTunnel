@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -25,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from opentunnel.configuration.settings import ServerConfig, validate_server_config
+from opentunnel.core.process_manager import ServerRuntimeInfo
 
 
 class ServerConfigDialog(QDialog):
@@ -254,12 +258,18 @@ class ServerConfigDialog(QDialog):
 
 
 class ServerDetailsDialog(QDialog):
-    """Read-only modal displaying a server's configuration without exposing env values."""
+    """Read-only modal displaying server configuration and discovered MCP tools."""
 
-    def __init__(self, config: ServerConfig, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        config: ServerConfig,
+        *,
+        runtime: ServerRuntimeInfo | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"Server Configuration — {config.name}")
-        self.setMinimumWidth(520)
+        self.setWindowTitle(f"Server Details — {config.name}")
+        self.setMinimumSize(580, 440)
         self.setModal(True)
 
         layout = QVBoxLayout(self)
@@ -270,7 +280,18 @@ class ServerDetailsDialog(QDialog):
         title.setObjectName("CardTitle")
         layout.addWidget(title)
 
-        card = QFrame(self)
+        scroll = QScrollArea(self)
+        scroll.setObjectName("PageScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        body = QWidget(scroll)
+        body.setObjectName("SectionPage")
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(14)
+
+        card = QFrame(body)
         card.setObjectName("SurfaceCard")
         grid = QGridLayout(card)
         grid.setContentsMargins(18, 16, 18, 16)
@@ -279,16 +300,23 @@ class ServerDetailsDialog(QDialog):
 
         env_keys = ", ".join(sorted(config.env_vars)) if config.env_vars else "None"
         args_display = "\n".join(config.arguments) if config.arguments else "(none)"
+        state_display = runtime.state if runtime is not None else "stopped"
 
-        rows: tuple[tuple[str, str], ...] = (
+        rows: list[tuple[str, str]] = [
             ("Server ID", config.server_id),
+            ("Runtime State", state_display),
             ("Transport", config.transport),
             ("Enabled", "Yes" if config.enabled else "No"),
             ("Executable", config.executable),
             ("Arguments", args_display),
             ("Working Directory", config.working_directory or "Default"),
             ("Approved Env Keys", f"{env_keys} (values hidden)"),
-        )
+        ]
+
+        if runtime is not None and runtime.discovery is not None:
+            disc = runtime.discovery
+            rows.append(("Protocol Version", disc.protocol_version))
+            rows.append(("MCP Server Info", f"{disc.server_name} {disc.server_version}".strip()))
 
         for idx, (label_text, value_text) in enumerate(rows):
             key_label = QLabel(label_text, card)
@@ -301,7 +329,69 @@ class ServerDetailsDialog(QDialog):
             grid.addWidget(val_label, idx, 1, Qt.AlignmentFlag.AlignTop)
 
         grid.setColumnStretch(1, 1)
-        layout.addWidget(card)
+        body_layout.addWidget(card)
+
+        if runtime is not None and runtime.discovery is not None:
+            tools_card = QFrame(body)
+            tools_card.setObjectName("SurfaceCard")
+            tools_layout = QVBoxLayout(tools_card)
+            tools_layout.setContentsMargins(18, 16, 18, 16)
+            tools_layout.setSpacing(10)
+
+            tools_title = QLabel(
+                f"Discovered Tools ({len(runtime.discovery.tools)})",
+                tools_card,
+            )
+            tools_title.setObjectName("CardTitle")
+            tools_layout.addWidget(tools_title)
+
+            if not runtime.discovery.tools:
+                no_tools = QLabel("No tools advertised by this MCP server.", tools_card)
+                no_tools.setObjectName("CardBody")
+                tools_layout.addWidget(no_tools)
+            else:
+                for tool in runtime.discovery.tools:
+                    tool_frame = QFrame(tools_card)
+                    tool_frame.setObjectName("EventRow")
+                    tool_box = QVBoxLayout(tool_frame)
+                    tool_box.setContentsMargins(12, 10, 12, 10)
+                    tool_box.setSpacing(4)
+
+                    name_lbl = QLabel(tool.name, tool_frame)
+                    name_lbl.setObjectName("MetaValue")
+                    tool_box.addWidget(name_lbl)
+
+                    if tool.description:
+                        desc_lbl = QLabel(tool.description, tool_frame)
+                        desc_lbl.setObjectName("CardBody")
+                        desc_lbl.setWordWrap(True)
+                        tool_box.addWidget(desc_lbl)
+
+                    schema_lbl = QLabel(
+                        json.dumps(tool.input_schema, indent=2, sort_keys=True),
+                        tool_frame,
+                    )
+                    schema_lbl.setObjectName("MonospaceMuted")
+                    schema_lbl.setWordWrap(True)
+                    schema_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                    tool_box.addWidget(schema_lbl)
+
+                    if tool.schema_warnings:
+                        warn_lbl = QLabel(
+                            "Schema notes: " + " | ".join(tool.schema_warnings),
+                            tool_frame,
+                        )
+                        warn_lbl.setObjectName("CardMeta")
+                        warn_lbl.setWordWrap(True)
+                        tool_box.addWidget(warn_lbl)
+
+                    tools_layout.addWidget(tool_frame)
+
+            body_layout.addWidget(tools_card)
+
+        body_layout.addStretch()
+        scroll.setWidget(body)
+        layout.addWidget(scroll, stretch=1)
 
         btn_row = QHBoxLayout()
         btn_row.addStretch()

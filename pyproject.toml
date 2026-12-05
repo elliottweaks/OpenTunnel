@@ -28,13 +28,15 @@ classifiers = [
     "Topic :: System :: Networking",
 ]
 dependencies = [
-    "PySide6>=6.12.0",
+    "PySide6>=6.12.0,<7.0.0",
+    "mcp>=2.0.0,<3.0.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "mypy>=2.0.0",
     "pytest>=9.0.0",
+    "pytest-asyncio>=1.0.0",
     "pytest-qt>=4.5.0",
     "ruff>=0.17.0",
 ]
@@ -60,6 +62,8 @@ indent-style = "space"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 qt_api = "pyside6"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers"
 
 [tool.mypy]

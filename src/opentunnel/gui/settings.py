@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import platform
+from pathlib import Path
 from typing import cast
 
 from PySide6 import __version__ as pyside_version
@@ -11,6 +13,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -37,6 +40,7 @@ from opentunnel.configuration.settings import (
     LogLevel,
     default_config_dir,
 )
+from opentunnel.configuration.storage import ConfigStorage
 
 
 class SettingsPage(QWidget):
@@ -56,6 +60,8 @@ class SettingsPage(QWidget):
         self.feedback_label: QLabel
         self.save_button: QPushButton
         self.reset_button: QPushButton
+        self.backup_button: QPushButton
+        self.restore_button: QPushButton
         self.copy_diag_button: QPushButton
 
         self._build_ui()
@@ -152,7 +158,7 @@ class SettingsPage(QWidget):
 
         self.start_minimized_check = QCheckBox("Start window minimized", app_card)
         self.auto_start_check = QCheckBox(
-            "Auto-start enabled MCP servers on launch (takes effect in Phase 3)",
+            "Auto-start enabled MCP servers on launch",
             app_card,
         )
 
@@ -225,6 +231,16 @@ class SettingsPage(QWidget):
         diag_title = QLabel("Configuration & Diagnostics", diag_card)
         diag_title.setObjectName("CardTitle")
 
+        self.backup_button = QPushButton("Backup Config...", diag_card)
+        self.backup_button.setObjectName("SecondaryButton")
+        self.backup_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.backup_button.clicked.connect(self.backup_config_interactive)
+
+        self.restore_button = QPushButton("Restore Config...", diag_card)
+        self.restore_button.setObjectName("SecondaryButton")
+        self.restore_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.restore_button.clicked.connect(self.restore_config_interactive)
+
         self.copy_diag_button = QPushButton("Copy Diagnostics", diag_card)
         self.copy_diag_button.setObjectName("SecondaryButton")
         self.copy_diag_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -232,6 +248,8 @@ class SettingsPage(QWidget):
 
         diag_header.addWidget(diag_title)
         diag_header.addStretch()
+        diag_header.addWidget(self.backup_button)
+        diag_header.addWidget(self.restore_button)
         diag_header.addWidget(self.copy_diag_button)
         diag_layout.addLayout(diag_header)
 
@@ -313,7 +331,57 @@ class SettingsPage(QWidget):
             self._show_feedback(str(exc), is_error=True)
             return
 
-        self._show_feedback("Settings applied for the current session.", is_error=False)
+        self._show_feedback("Settings saved.", is_error=False)
+
+    def backup_config_to(self, destination: Path) -> None:
+        """Export non-secret configuration backup to the specified JSON path."""
+        storage = self._state.storage or ConfigStorage()
+        storage.export_backup(destination, self._state.snapshot())
+        self._state.log(
+            "INFO", "Configuration", f"Exported configuration backup to '{destination}'."
+        )
+        self._show_feedback(f"Configuration backup saved to '{destination.name}'.", is_error=False)
+
+    def restore_config_from(self, source: Path) -> None:
+        """Import and apply a validated non-secret configuration backup from JSON."""
+        storage = self._state.storage or ConfigStorage()
+        snapshot = storage.import_backup(source)
+        self._state.apply_snapshot(snapshot)
+        self.refresh()
+        self._show_feedback(
+            f"Configuration restored from '{source.name}' ({len(snapshot.servers)} server(s)).",
+            is_error=False,
+        )
+
+    def backup_config_interactive(self) -> None:
+        """Open a file dialog to save a non-secret configuration backup."""
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Non-Secret Configuration Backup",
+            str(default_config_dir() / "opentunnel-backup.json"),
+            "JSON Files (*.json)",
+        )
+        if not selected:
+            return
+        try:
+            self.backup_config_to(Path(selected))
+        except (OSError, ValueError) as exc:
+            self._show_feedback(f"Failed to export backup: {exc}", is_error=True)
+
+    def restore_config_interactive(self) -> None:
+        """Open a file dialog to restore a non-secret configuration backup."""
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            "Restore Non-Secret Configuration Backup",
+            str(default_config_dir()),
+            "JSON Files (*.json)",
+        )
+        if not selected:
+            return
+        try:
+            self.restore_config_from(Path(selected))
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            self._show_feedback(f"Failed to restore backup: {exc}", is_error=True)
 
     def reset_defaults(self) -> None:
         """Reset all settings back to safe defaults."""

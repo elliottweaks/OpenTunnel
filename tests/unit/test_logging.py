@@ -6,16 +6,27 @@ from opentunnel.logging.logger import ActivityLogStore, LogEntry, redact_sensiti
 
 
 def test_redact_sensitive_text_masks_tokens_and_passwords() -> None:
-    """Common bearer tokens, passwords, secrets, and API keys are redacted."""
-    raw = "Authorization: Bearer super_secret_token_123 password=myPass123 api_key:abc999"
-    redacted = redact_sensitive_text(raw)
+    """Common bearer/basic tokens, quoted/unquoted key-value secrets, and extra values redact."""
+    raw = (
+        "Authorization: Bearer super_secret_token_123 password=myPass123 api_key:abc999 "
+        "{\"token\": \"json_tok_456\", 'secret': 'single_sec_789'} custom_val_secret_000"
+    )
+    redacted = redact_sensitive_text(raw, extra_values=("custom_val_secret_000",))
 
-    assert "super_secret_token_123" not in redacted
-    assert "myPass123" not in redacted
-    assert "abc999" not in redacted
+    for forbidden in (
+        "super_secret_token_123",
+        "myPass123",
+        "abc999",
+        "json_tok_456",
+        "single_sec_789",
+        "custom_val_secret_000",
+    ):
+        assert forbidden not in redacted
     assert "Bearer [REDACTED]" in redacted
     assert "password=[REDACTED]" in redacted
     assert "api_key:[REDACTED]" in redacted
+    assert '"token": "[REDACTED]"' in redacted
+    assert "'secret': '[REDACTED]'" in redacted
 
 
 def test_log_store_records_filters_and_redacts() -> None:

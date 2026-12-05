@@ -85,8 +85,17 @@ def validate_server_config(config: ServerConfig) -> None:
     """Validate an MCP server configuration and raise ValueError on invalid fields."""
     if not config.name.strip():
         raise ValueError("Server name is required.")
+    if "\n" in config.name or "\r" in config.name or "\x00" in config.name:
+        raise ValueError("Server name contains invalid control characters.")
     if len(config.name.strip()) > 80:
         raise ValueError("Server name must be 80 characters or fewer.")
+    if (
+        not config.server_id.strip()
+        or "\n" in config.server_id
+        or "\r" in config.server_id
+        or "\x00" in config.server_id
+    ):
+        raise ValueError("Server ID is invalid.")
     if not config.executable.strip():
         raise ValueError("Server executable path or command is required.")
     if "\n" in config.executable or "\r" in config.executable or "\x00" in config.executable:

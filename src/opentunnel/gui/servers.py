@@ -1,4 +1,4 @@
-"""MCP server management page for configuring and inspecting local servers."""
+"""MCP server management page for configuring, launching, and inspecting local servers."""
 
 from __future__ import annotations
 
@@ -25,8 +25,12 @@ from opentunnel.gui.widgets.server_card import ServerCard
 
 
 class ServersPage(QWidget):
-    """Manage local MCP server definitions (add, edit, inspect, remove)."""
+    """Manage local MCP server definitions and live stdio subprocess lifecycles."""
 
+    start_server_requested = Signal(str)
+    stop_server_requested = Signal(str)
+    restart_server_requested = Signal(str)
+    remove_server_requested = Signal(str)
     view_server_logs_requested = Signal(str)
 
     def __init__(self, state: AppState, parent: QWidget | None = None) -> None:
@@ -66,8 +70,8 @@ class ServersPage(QWidget):
         title.setObjectName("SectionTitle")
 
         subtitle = QLabel(
-            "Configure local stdio-based MCP servers. Process launch and health checks "
-            "will be activated in Phase 3.",
+            "Configure, start, stop, restart, and inspect local stdio-based MCP servers "
+            "and their discovered tools.",
             content,
         )
         subtitle.setObjectName("SectionSubtitle")
@@ -95,7 +99,7 @@ class ServersPage(QWidget):
         outer.addWidget(scroll)
 
     def refresh(self) -> None:
-        """Rebuild the server list from current AppState."""
+        """Rebuild the server list from current AppState and live runtime status."""
         self._cards.clear()
         while self._list_layout.count():
             item = self._list_layout.takeAt(0)
@@ -112,12 +116,16 @@ class ServersPage(QWidget):
             return
 
         for server in servers:
+            runtime = self._state.runtime_info(server.server_id)
             card = ServerCard(
                 server,
-                is_running=self._state.is_server_running(server.server_id),
-                process_controls_enabled=False,
+                runtime=runtime,
+                process_controls_enabled=True,
                 parent=self,
             )
+            card.start_requested.connect(self.start_server_requested.emit)
+            card.stop_requested.connect(self.stop_server_requested.emit)
+            card.restart_requested.connect(self.restart_server_requested.emit)
             card.edit_requested.connect(self.open_edit_dialog)
             card.view_config_requested.connect(self.open_details_dialog)
             card.logs_requested.connect(self._on_logs_requested)
@@ -181,17 +189,18 @@ class ServersPage(QWidget):
                     QMessageBox.warning(self, "Invalid Server Configuration", str(exc))
 
     def open_details_dialog(self, server_id: str) -> None:
-        """Open the read-only configuration inspection modal for a server."""
+        """Open the read-only configuration and discovered-tools modal for a server."""
         existing = self._state.get_server(server_id)
-        dialog = ServerDetailsDialog(existing, parent=self)
+        runtime = self._state.runtime_info(server_id)
+        dialog = ServerDetailsDialog(existing, runtime=runtime, parent=self)
         dialog.exec()
 
     def confirm_remove_server(self, server_id: str) -> None:
-        """Confirm and remove an MCP server configuration."""
+        """Confirm and request safe removal of an MCP server configuration."""
         existing = self._state.get_server(server_id)
         dialog = ConfirmRemoveDialog(existing.name, parent=self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._state.remove_server(server_id)
+            self.remove_server_requested.emit(server_id)
 
     def _on_logs_requested(self, server_id: str) -> None:
         server = self._state.get_server(server_id)

@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass
+from threading import RLock
 from typing import Any
 
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
@@ -24,6 +28,7 @@ from opentunnel.gateway.session_registry import (
     SessionRegistry,
     bind_validated_session,
 )
+from opentunnel.logging.logger import redact_sensitive_text
 from opentunnel.security.authentication import TokenAuthenticator
 from opentunnel.security.permissions import (
     DEFAULT_MAX_REQUEST_BODY_SIZE,
@@ -35,14 +40,109 @@ from opentunnel.security.permissions import (
 __all__ = [
     "DEFAULT_MAX_REQUEST_BODY_SIZE",
     "MAX_CONFIGURABLE_REQUEST_BODY_SIZE",
+    "MAX_LOGGED_HEADER_LENGTH",
     "BearerAuthMiddleware",
     "ConnectionMonitoringMiddleware",
     "LocalSecurityMiddleware",
+    "RejectionLogLimiter",
     "SessionOwnershipMiddleware",
+    "sanitize_header_for_log",
 ]
+
+MAX_LOGGED_HEADER_LENGTH = 128
 
 _HOST_SYNTAX_PATTERN = re.compile(r"^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$")
 _ORIGIN_SYNTAX_PATTERN = re.compile(r"^https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?$")
+
+
+def sanitize_header_for_log(raw_value: str, *, max_length: int = MAX_LOGGED_HEADER_LENGTH) -> str:
+    """Return a bounded, single-line, secret-safe printable representation of an HTTP header."""
+    if max_length < 8:
+        raise ValueError("max_length must be at least 8.")
+    safe_chars: list[str] = []
+    for ch in raw_value:
+        code = ord(ch)
+        if 32 <= code < 127:
+            safe_chars.append(ch)
+        else:
+            safe_chars.append(f"\\x{code:02x}")
+    cleaned = redact_sensitive_text("".join(safe_chars))
+    if len(cleaned) > max_length:
+        return cleaned[: max_length - 3] + "..."
+    return cleaned
+
+
+@dataclass(slots=True)
+class _LogBucket:
+    window_start: float
+    emitted: int = 0
+    suppressed: int = 0
+
+
+class RejectionLogLimiter:
+    """Bounded per-category log coalescer preventing rejection floods from filling ActivityLogStore.
+
+    Never suppresses HTTP rejections or monitoring metrics; only bounds repetitive log entries.
+    """
+
+    def __init__(
+        self,
+        *,
+        window_seconds: float = 10.0,
+        burst_limit: int = 5,
+        max_buckets: int = 64,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if window_seconds <= 0:
+            raise ValueError("window_seconds must be positive.")
+        if burst_limit <= 0:
+            raise ValueError("burst_limit must be positive.")
+        if max_buckets <= 0:
+            raise ValueError("max_buckets must be positive.")
+        self._window_seconds = window_seconds
+        self._burst_limit = burst_limit
+        self._max_buckets = max_buckets
+        self._clock = clock
+        self._lock = RLock()
+        self._buckets: OrderedDict[str, _LogBucket] = OrderedDict()
+
+    @property
+    def bucket_count(self) -> int:
+        """Return number of tracked rate-limit buckets (bounded by max_buckets)."""
+        with self._lock:
+            return len(self._buckets)
+
+    def format_if_allowed(self, bucket_key: str, message: str) -> str | None:
+        """Return the log message (with optional suppression summary) or None if throttled."""
+        now = self._clock()
+        with self._lock:
+            bucket = self._buckets.get(bucket_key)
+            if bucket is None:
+                if len(self._buckets) >= self._max_buckets:
+                    self._buckets.popitem(last=False)
+                bucket = _LogBucket(window_start=now, emitted=1, suppressed=0)
+                self._buckets[bucket_key] = bucket
+                return message
+
+            self._buckets.move_to_end(bucket_key)
+            if (now - bucket.window_start) >= self._window_seconds:
+                prior_suppressed = bucket.suppressed
+                bucket.window_start = now
+                bucket.emitted = 1
+                bucket.suppressed = 0
+                if prior_suppressed > 0:
+                    return (
+                        f"{message} "
+                        f"(suppressed {prior_suppressed} similar rejection log(s) in prior window)"
+                    )
+                return message
+
+            if bucket.emitted < self._burst_limit:
+                bucket.emitted += 1
+                return message
+
+            bucket.suppressed += 1
+            return None
 
 
 class _PayloadTooLargeError(Exception):
@@ -107,6 +207,7 @@ class LocalSecurityMiddleware:
         connection_manager: ConnectionManager | None = None,
         is_accepting_requests: Callable[[], bool] | None = None,
         state: AppState | None = None,
+        log_limiter: RejectionLogLimiter | None = None,
     ) -> None:
         if not (1024 <= max_request_body_size <= MAX_CONFIGURABLE_REQUEST_BODY_SIZE):
             raise ValueError(
@@ -120,8 +221,9 @@ class LocalSecurityMiddleware:
         self._connection_manager = connection_manager
         self._is_accepting_requests = is_accepting_requests
         self._state = state
+        self._log_limiter = log_limiter or RejectionLogLimiter()
 
-    def _record_rejection(self, status_code: int, message: str) -> None:
+    def _record_rejection(self, status_code: int, message: str, *, category: str = "http") -> None:
         if self._connection_manager is not None:
             self._connection_manager.begin_http_request()
             self._connection_manager.finish_http_request(
@@ -129,9 +231,12 @@ class LocalSecurityMiddleware:
                 error_message=message,
             )
         if self._state is not None:
-            self._state.log(
-                "WARNING", "Security", f"Gateway rejected request ({status_code}): {message}"
+            formatted = self._log_limiter.format_if_allowed(
+                f"{category}:{status_code}",
+                f"Gateway rejected request ({status_code}): {message}",
             )
+            if formatted is not None:
+                self._state.log("WARNING", "Security", formatted)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -168,14 +273,17 @@ class LocalSecurityMiddleware:
             or not _HOST_SYNTAX_PATTERN.match(host_value)
             or host_value.lower() not in self._allowed_hosts
         ):
-            self._record_rejection(421, f"Disallowed or malformed Host header: {host_value!r}")
+            safe_host = sanitize_header_for_log(host_value)
+            self._record_rejection(
+                421, f"Disallowed or malformed Host header: {safe_host}", category="host"
+            )
             await _send_json_error(send, 421, "invalid_host", "Invalid or disallowed Host header.")
             return
 
         # 2. Origin header validation & non-permissive CORS policy
         origin_headers = _raw_header_values(scope, b"origin")
         if len(origin_headers) > 1:
-            self._record_rejection(403, "Duplicate Origin headers detected.")
+            self._record_rejection(403, "Duplicate Origin headers detected.", category="origin")
             await _send_json_error(send, 403, "forbidden_origin", "Duplicate Origin headers.")
             return
         if len(origin_headers) == 1:
@@ -184,7 +292,10 @@ class LocalSecurityMiddleware:
                 not _ORIGIN_SYNTAX_PATTERN.match(origin_value)
                 or origin_value.lower() not in self._allowed_origins
             ):
-                self._record_rejection(403, f"Disallowed Origin header: {origin_value!r}")
+                safe_origin = sanitize_header_for_log(origin_value)
+                self._record_rejection(
+                    403, f"Disallowed Origin header: {safe_origin}", category="origin"
+                )
                 await _send_json_error(
                     send,
                     403,
@@ -194,14 +305,34 @@ class LocalSecurityMiddleware:
                 return
 
         if scope.get("method", "").upper() == "OPTIONS":
-            self._record_rejection(405, "OPTIONS preflight rejected (no permissive CORS).")
+            self._record_rejection(
+                405, "OPTIONS preflight rejected (no permissive CORS).", category="cors"
+            )
             await _send_json_error(send, 405, "method_not_allowed", "Method not allowed.")
             return
 
-        # 3. Declared Content-Length validation before reading body
+        # 3. Framing / request-smuggling checks & declared Content-Length validation
         cl_headers = _raw_header_values(scope, b"content-length")
+        te_headers = _raw_header_values(scope, b"transfer-encoding")
+        if cl_headers and te_headers:
+            self._record_rejection(
+                400,
+                "Conflicting Content-Length and Transfer-Encoding headers.",
+                category="framing",
+            )
+            await _send_json_error(
+                send,
+                400,
+                "bad_request",
+                "Conflicting Content-Length and Transfer-Encoding headers are not allowed.",
+            )
+            return
+        if len(te_headers) > 1:
+            self._record_rejection(400, "Duplicate Transfer-Encoding headers.", category="framing")
+            await _send_json_error(send, 400, "bad_request", "Duplicate Transfer-Encoding headers.")
+            return
         if len(cl_headers) > 1:
-            self._record_rejection(400, "Duplicate Content-Length headers.")
+            self._record_rejection(400, "Duplicate Content-Length headers.", category="framing")
             await _send_json_error(send, 400, "bad_request", "Duplicate Content-Length headers.")
             return
         if len(cl_headers) == 1:
@@ -288,11 +419,13 @@ class BearerAuthMiddleware:
         authenticator: TokenAuthenticator,
         connection_manager: ConnectionManager | None = None,
         state: AppState | None = None,
+        log_limiter: RejectionLogLimiter | None = None,
     ) -> None:
         self._app = app
         self._authenticator = authenticator
         self._connection_manager = connection_manager
         self._state = state
+        self._log_limiter = log_limiter or RejectionLogLimiter()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -310,11 +443,13 @@ class BearerAuthMiddleware:
                     error_message="Unauthorized request rejected.",
                 )
             if self._state is not None:
-                self._state.log(
-                    "WARNING",
-                    "Security",
-                    f"Rejected unauthenticated request to {scope.get('path', '/')}.",
+                safe_path = sanitize_header_for_log(str(scope.get("path", "/")))
+                formatted = self._log_limiter.format_if_allowed(
+                    "auth:401",
+                    f"Rejected unauthenticated request to {safe_path}.",
                 )
+                if formatted is not None:
+                    self._state.log("WARNING", "Security", formatted)
             await _send_json_error(
                 send,
                 401,
@@ -339,11 +474,13 @@ class SessionOwnershipMiddleware:
         session_registry: SessionRegistry,
         state: AppState,
         connection_manager: ConnectionManager | None = None,
+        log_limiter: RejectionLogLimiter | None = None,
     ) -> None:
         self._app = app
         self._registry = session_registry
         self._state = state
         self._connection_manager = connection_manager
+        self._log_limiter = log_limiter or RejectionLogLimiter()
 
     def _record_rejection(self, status_code: int, message: str) -> None:
         if self._connection_manager is not None:
@@ -352,7 +489,9 @@ class SessionOwnershipMiddleware:
                 status_code=status_code,
                 error_message=message,
             )
-        self._state.log("WARNING", "Security", message)
+        formatted = self._log_limiter.format_if_allowed(f"session:{status_code}", message)
+        if formatted is not None:
+            self._state.log("WARNING", "Security", formatted)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -481,6 +620,7 @@ class SessionOwnershipMiddleware:
                             new_sid,
                             scope=route_scope,
                             token_generation=token_generation,
+                            enforce_capacity=False,
                         )
                         scope["opentunnel_session_id"] = new_sid
                         scope["opentunnel_bound_session"] = bound
@@ -510,22 +650,21 @@ class ConnectionMonitoringMiddleware:
 
         self._manager.begin_http_request()
         status_code = 500
-        sse_opened = False
+        sse_stream_id: str | None = None
         sse_session_id: str | None = None
         error_msg: str | None = None
 
         async def _monitored_send(message: Message) -> None:
-            nonlocal status_code, sse_opened, sse_session_id
+            nonlocal status_code, sse_stream_id, sse_session_id
             if message["type"] == "http.response.start":
                 status_code = int(message.get("status", 500))
                 headers = list(message.get("headers", []))
                 content_type = (_first_header(headers, b"content-type") or "").lower()
-                if "text/event-stream" in content_type and not sse_opened:
-                    sse_opened = True
+                if "text/event-stream" in content_type and sse_stream_id is None:
                     sse_session_id = scope.get("opentunnel_session_id") or _first_header(
                         headers, b"mcp-session-id"
                     )
-                    self._manager.open_sse_stream(sse_session_id)
+                    sse_stream_id = self._manager.open_sse_stream(sse_session_id)
             await send(message)
 
         try:
@@ -534,8 +673,12 @@ class ConnectionMonitoringMiddleware:
             error_msg = f"{type(exc).__name__}: {exc}"
             raise
         finally:
-            if sse_opened:
-                self._manager.close_sse_stream(sse_session_id, error_message=error_msg)
+            if sse_stream_id is not None:
+                self._manager.close_sse_stream(
+                    sse_session_id,
+                    stream_id=sse_stream_id,
+                    error_message=error_msg,
+                )
             sid: Any = scope.get("opentunnel_session_id")
             self._manager.finish_http_request(
                 status_code=status_code,

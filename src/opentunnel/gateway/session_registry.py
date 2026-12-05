@@ -21,8 +21,10 @@ SessionRejectionReason = Literal[
     "expired_session",
     "route_mismatch",
     "token_generation_mismatch",
+    "capacity_exceeded",
 ]
 
+DEFAULT_MAX_ACTIVE_SESSIONS = 128
 ALLOWED_MCP_HTTP_METHODS: frozenset[str] = frozenset({"GET", "POST", "DELETE"})
 _SCOPED_SERVER_PATH_PATTERN = re.compile(r"^/servers/([A-Za-z0-9_-]+)/mcp$")
 _SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{4,256}$")
@@ -145,17 +147,60 @@ class SessionRegistry:
       invalidated credential generations are rejected explicitly.
     """
 
-    def __init__(self, *, session_idle_timeout_seconds: float | None = 1800.0) -> None:
+    def __init__(
+        self,
+        *,
+        session_idle_timeout_seconds: float | None = 1800.0,
+        max_sessions: int | None = DEFAULT_MAX_ACTIVE_SESSIONS,
+    ) -> None:
         if session_idle_timeout_seconds is not None and session_idle_timeout_seconds <= 0:
             raise ValueError("session_idle_timeout_seconds must be positive or None.")
+        if max_sessions is not None and max_sessions <= 0:
+            raise ValueError("max_sessions must be positive or None.")
         self._lock = RLock()
         self._idle_timeout = session_idle_timeout_seconds
+        self._max_sessions = max_sessions
         self._sessions: dict[str, _SessionRecord] = {}
 
     @property
     def session_idle_timeout_seconds(self) -> float | None:
         """Return configured idle timeout in seconds, or None if disabled."""
         return self._idle_timeout
+
+    @property
+    def max_sessions(self) -> int | None:
+        """Return configured maximum number of concurrent active sessions, or None if unlimited."""
+        return self._max_sessions
+
+    def configure_limits(
+        self,
+        *,
+        session_idle_timeout_seconds: float | None,
+        max_sessions: int | None,
+    ) -> None:
+        """Synchronize session idle timeout and capacity limits with GatewayServer."""
+        if session_idle_timeout_seconds is not None and session_idle_timeout_seconds <= 0:
+            raise ValueError("session_idle_timeout_seconds must be positive or None.")
+        if max_sessions is not None and max_sessions <= 0:
+            raise ValueError("max_sessions must be positive or None.")
+        with self._lock:
+            self._idle_timeout = session_idle_timeout_seconds
+            self._max_sessions = max_sessions
+
+    def session_ids(self) -> frozenset[str]:
+        """Return all currently stored session IDs without modifying registry state."""
+        with self._lock:
+            return frozenset(self._sessions.keys())
+
+    def touch_session(self, session_id: str, *, now: datetime | None = None) -> bool:
+        """Refresh last_activity_at for an actively streaming session so it is not expired."""
+        timestamp = now or datetime.now(UTC)
+        with self._lock:
+            record = self._sessions.get(session_id)
+            if record is None:
+                return False
+            record.last_activity_at = timestamp
+            return True
 
     def register_session(
         self,
@@ -165,6 +210,7 @@ class SessionRegistry:
         token_generation: int,
         server_session: ServerSession | None = None,
         now: datetime | None = None,
+        enforce_capacity: bool = True,
     ) -> BoundSession:
         """Bind a newly initialized MCP session ID to its endpoint, scope, and token generation."""
         self._validate_session_id_format(session_id)
@@ -184,6 +230,18 @@ class SessionRegistry:
                     existing.server_session = server_session
                 existing.last_activity_at = timestamp
                 return existing.to_bound(self._idle_timeout)
+
+            if (
+                enforce_capacity
+                and self._max_sessions is not None
+                and len(self._sessions) >= self._max_sessions
+            ):
+                self.purge_expired(timestamp)
+                if len(self._sessions) >= self._max_sessions:
+                    raise SessionOwnershipError(
+                        "capacity_exceeded",
+                        "Maximum number of active MCP sessions reached.",
+                    )
 
             record = _SessionRecord(
                 session_id=session_id,
@@ -313,6 +371,24 @@ class SessionRegistry:
             )
             self._sessions.clear()
             return removed
+
+    def expired_session_ids(
+        self,
+        *,
+        now: datetime | None = None,
+        grace_seconds: float = 0.0,
+    ) -> tuple[str, ...]:
+        """Return IDs of sessions whose idle duration exceeds timeout + grace without removing."""
+        if self._idle_timeout is None:
+            return ()
+        timestamp = now or datetime.now(UTC)
+        threshold = self._idle_timeout + max(0.0, grace_seconds)
+        with self._lock:
+            return tuple(
+                sid
+                for sid, record in self._sessions.items()
+                if (timestamp - record.last_activity_at).total_seconds() >= threshold
+            )
 
     def purge_expired(self, now: datetime | None = None) -> tuple[BoundSession, ...]:
         """Remove and return all sessions that have exceeded idle timeout."""

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from opentunnel.application.events import AppState
 from opentunnel.core.connection_manager import ConnectionManager
-from opentunnel.gateway.session_registry import SessionRegistry
+from opentunnel.gateway.session_registry import DEFAULT_MAX_ACTIVE_SESSIONS, SessionRegistry
 from opentunnel.security.authentication import TokenAuthenticator
 from opentunnel.security.credentials import CredentialStorageError
 from opentunnel.security.permissions import (
@@ -110,9 +110,17 @@ class GatewayServer:
         server_manager: ServerManager | None = None,
         max_request_body_size: int = DEFAULT_MAX_REQUEST_BODY_SIZE,
         session_idle_timeout: float | None = 1800.0,
+        max_sessions: int | None = DEFAULT_MAX_ACTIVE_SESSIONS,
+        session_sweep_interval: float | None = None,
     ) -> None:
         if proxy is None and server_manager is None:
             raise ValueError("Either 'proxy' or 'server_manager' must be provided.")
+        if session_idle_timeout is not None and session_idle_timeout <= 0:
+            raise ValueError("session_idle_timeout must be positive or None.")
+        if max_sessions is not None and max_sessions <= 0:
+            raise ValueError("max_sessions must be positive or None.")
+        if session_sweep_interval is not None and session_sweep_interval <= 0:
+            raise ValueError("session_sweep_interval must be positive or None.")
         self._state = state
         self._proxy: McpProxy | None = proxy
         self._server_manager: ServerManager | None = server_manager
@@ -121,11 +129,14 @@ class GatewayServer:
         self._connection_manager = connection_manager
         self._max_request_body_size = max_request_body_size
         self._session_idle_timeout = session_idle_timeout
+        self._max_sessions = max_sessions
+        self._session_sweep_interval = session_sweep_interval
 
         self._lock = asyncio.Lock()
         self._accepting_requests = False
         self._uvicorn_server: UvicornServer | None = None
         self._serve_task: asyncio.Task[None] | None = None
+        self._sweeper_task: asyncio.Task[None] | None = None
         self._session_manager: StreamableHTTPSessionManager | None = None
         self._socket: socket.socket | None = None
         self._runtime = GatewayRuntimeInfo(
@@ -232,6 +243,10 @@ class GatewayServer:
                 from opentunnel.gateway.routes import build_gateway_asgi_app
 
                 proxy = self.proxy
+                self._session_registry.configure_limits(
+                    session_idle_timeout_seconds=self._session_idle_timeout,
+                    max_sessions=self._max_sessions,
+                )
                 self._accepting_requests = True
                 app, session_manager = build_gateway_asgi_app(
                     port=validated_port,
@@ -242,6 +257,7 @@ class GatewayServer:
                     connection_manager=self._connection_manager,
                     max_request_body_size=self._max_request_body_size,
                     session_idle_timeout=self._session_idle_timeout,
+                    max_sessions=self._max_sessions,
                     is_accepting_requests=lambda: self._accepting_requests,
                 )
                 server = _create_embedded_uvicorn_server(
@@ -272,6 +288,11 @@ class GatewayServer:
                     if loop.time() >= deadline:
                         raise GatewayError("Timed out waiting for HTTP gateway to start.")
                     await asyncio.sleep(0.02)
+
+                self._sweeper_task = asyncio.create_task(
+                    self._run_session_sweeper(session_manager),
+                    name="opentunnel-gateway-session-sweeper",
+                )
             except Exception as exc:
                 await self._cleanup_after_failure()
                 detail = str(exc)
@@ -312,6 +333,9 @@ class GatewayServer:
             return stopped
 
         self._set_runtime(GatewayRuntimeInfo(state="stopping", host=host, port=port))
+
+        # 0. Stop periodic session reconciliation sweeper cleanly before tearing down transports
+        await self._stop_sweeper()
 
         # 1. Actively terminate live MCP sessions & open SSE streams first
         if self._session_manager is not None:
@@ -413,6 +437,7 @@ class GatewayServer:
 
     async def _cleanup_after_failure(self) -> None:
         self._accepting_requests = False
+        await self._stop_sweeper()
         if self._session_manager is not None:
             from opentunnel.mcp.sdk_compat import terminate_session_manager_transports
 
@@ -430,6 +455,95 @@ class GatewayServer:
         self._uvicorn_server = None
         self._serve_task = None
         self._session_manager = None
+
+    async def _stop_sweeper(self) -> None:
+        task = self._sweeper_task
+        self._sweeper_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.wait_for(task, timeout=2.0)
+
+    def _effective_sweep_interval(self) -> float:
+        if self._session_sweep_interval is not None:
+            return self._session_sweep_interval
+        if self._session_idle_timeout is not None:
+            return min(15.0, max(0.05, self._session_idle_timeout / 4.0))
+        return 15.0
+
+    async def _run_session_sweeper(
+        self,
+        session_manager: StreamableHTTPSessionManager,
+    ) -> None:
+        """Periodically reconcile SDK session lifecycle with SessionRegistry & ConnectionManager."""
+        interval = self._effective_sweep_interval()
+        while self._accepting_requests:
+            await asyncio.sleep(interval)
+            if not self._accepting_requests:
+                return
+            await self.reconcile_sessions_once(session_manager)
+
+    async def reconcile_sessions_once(
+        self,
+        session_manager: StreamableHTTPSessionManager | None = None,
+    ) -> int:
+        """Reconcile expired/ended SDK sessions with SessionRegistry and ConnectionManager.
+
+        Coordinated lifecycle rules:
+        1. Sessions already discarded by the official SDK's `idle_scope` or crash cleanup are
+           removed from SessionRegistry and archived in ConnectionManager (`idle_timeout`).
+        2. Sessions still alive in the SDK with an open SSE stream have their registry activity
+           refreshed so actively streaming clients are never prematurely invalidated.
+        3. Sessions idle past `session_idle_timeout + grace` with no active SSE stream are
+           terminated through the SDK transport first, then removed from both registries.
+        """
+        manager = session_manager or self._session_manager
+        if manager is None:
+            return 0
+
+        from opentunnel.mcp.sdk_compat import (
+            get_active_session_ids,
+            terminate_session_transport,
+        )
+
+        live_sdk_ids = get_active_session_ids(manager)
+        reaped = 0
+
+        # 1. Reconcile sessions that the official SDK has already discarded/expired
+        tracked_ids = (
+            self._session_registry.session_ids() | self._connection_manager.active_session_ids()
+        )
+        for sid in tracked_ids - live_sdk_ids:
+            self._session_registry.remove_session(sid)
+            self._connection_manager.close_session(
+                sid,
+                state="closed",
+                reason="idle_timeout",
+            )
+            reaped += 1
+
+        # 2. Preserve actively streaming SDK sessions in SessionRegistry
+        for sid in live_sdk_ids:
+            if self._connection_manager.has_active_streams(sid):
+                self._session_registry.touch_session(sid)
+
+        # 3. Coordinated safety-net expiry for idle non-streaming sessions past timeout + grace
+        for sid in self._session_registry.expired_session_ids(grace_seconds=0.15):
+            if self._connection_manager.has_active_streams(sid):
+                self._session_registry.touch_session(sid)
+                continue
+            if sid in live_sdk_ids:
+                with contextlib.suppress(Exception):
+                    await terminate_session_transport(manager, sid)
+            self._session_registry.remove_session(sid)
+            self._connection_manager.close_session(
+                sid,
+                state="closed",
+                reason="idle_timeout",
+            )
+            reaped += 1
+
+        return reaped
 
     def _close_socket(self) -> None:
         if self._socket is not None:

@@ -23,10 +23,12 @@ from opentunnel.gateway.middleware import (
     BearerAuthMiddleware,
     ConnectionMonitoringMiddleware,
     LocalSecurityMiddleware,
+    RejectionLogLimiter,
     SessionOwnershipMiddleware,
 )
-from opentunnel.gateway.session_registry import SessionRegistry
+from opentunnel.gateway.session_registry import DEFAULT_MAX_ACTIVE_SESSIONS, SessionRegistry
 from opentunnel.mcp.proxy import McpProxy
+from opentunnel.mcp.sdk_compat import verify_sdk_compatibility
 from opentunnel.security.authentication import TokenAuthenticator
 from opentunnel.security.permissions import build_allowed_hosts, build_allowed_origins
 
@@ -41,12 +43,13 @@ def build_gateway_asgi_app(
     connection_manager: ConnectionManager,
     max_request_body_size: int = DEFAULT_MAX_REQUEST_BODY_SIZE,
     session_idle_timeout: float | None = 1800.0,
+    max_sessions: int | None = DEFAULT_MAX_ACTIVE_SESSIONS,
     is_accepting_requests: Callable[[], bool] | None = None,
 ) -> tuple[ASGIApp, StreamableHTTPSessionManager]:
     """Construct a fresh Starlette + StreamableHTTPSessionManager ASGI application.
 
     Middleware order (outermost to innermost):
-    1. LocalSecurityMiddleware (Host, Origin, CORS, streaming body limit)
+    1. LocalSecurityMiddleware (Host, Origin, CORS, framing, streaming body limit)
     2. BearerAuthMiddleware (mandatory constant-time bearer auth on all routes)
     3. SessionOwnershipMiddleware (explicit SessionRegistry validation)
     4. ConnectionMonitoringMiddleware (HTTP request + live SSE stream tracking)
@@ -65,7 +68,9 @@ def build_gateway_asgi_app(
         security_settings=transport_security,
         session_idle_timeout=session_idle_timeout,
         max_request_body_size=max_request_body_size,
+        max_sessions=max_sessions,
     )
+    verify_sdk_compatibility(session_manager)
     mcp_asgi_app = StreamableHTTPASGIApp(session_manager)
 
     async def health_endpoint(request: Request) -> JSONResponse:
@@ -98,6 +103,7 @@ def build_gateway_asgi_app(
     starlette_app = Starlette(debug=False, routes=routes, lifespan=lifespan)
 
     # Wrap innermost -> outermost so requests traverse 1 -> 2 -> 3 -> 4 -> 5
+    shared_log_limiter = RejectionLogLimiter()
     wrapped: ASGIApp = ConnectionMonitoringMiddleware(
         starlette_app,
         connection_manager=connection_manager,
@@ -107,12 +113,14 @@ def build_gateway_asgi_app(
         session_registry=session_registry,
         state=state,
         connection_manager=connection_manager,
+        log_limiter=shared_log_limiter,
     )
     wrapped = BearerAuthMiddleware(
         wrapped,
         authenticator=authenticator,
         connection_manager=connection_manager,
         state=state,
+        log_limiter=shared_log_limiter,
     )
     wrapped = LocalSecurityMiddleware(
         wrapped,
@@ -121,5 +129,6 @@ def build_gateway_asgi_app(
         connection_manager=connection_manager,
         is_accepting_requests=is_accepting_requests,
         state=state,
+        log_limiter=shared_log_limiter,
     )
     return wrapped, session_manager

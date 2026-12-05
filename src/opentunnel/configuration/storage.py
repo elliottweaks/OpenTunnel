@@ -24,6 +24,11 @@ from opentunnel.configuration.settings import (
 
 CONFIG_SCHEMA_VERSION = 1
 DEFAULT_CONFIG_FILENAME = "config.json"
+MAX_CONFIG_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB
+
+
+class ConfigurationSizeError(ValueError):
+    """Raised when a configuration or backup file exceeds the maximum allowed byte size."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +41,20 @@ class ConfigSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class BackupImportReport:
+    """Validated result of importing a configuration backup, including omitted env var names."""
+
+    snapshot: ConfigSnapshot
+    env_var_values_excluded: bool = False
+    excluded_env_vars: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+    @property
+    def total_excluded_env_vars(self) -> int:
+        """Return total number of excluded environment variable values across all servers."""
+        return sum(len(names) for _, names in self.excluded_env_vars)
+
+
+@dataclass(frozen=True, slots=True)
 class LoadResult:
     """Result of loading configuration from disk, including corruption recovery details."""
 
@@ -45,13 +64,66 @@ class LoadResult:
     corrupt_backup_path: Path | None = None
 
 
-def serialize_snapshot(snapshot: ConfigSnapshot) -> dict[str, Any]:
-    """Serialize a validated ConfigSnapshot to a JSON-compatible dictionary."""
+def _read_bounded_text(path: Path, *, max_bytes: int = MAX_CONFIG_FILE_BYTES) -> str:
+    """Read a UTF-8 file enforcing an explicit byte ceiling before decoding."""
+    if max_bytes <= 0:
+        raise ValueError("max_bytes must be positive.")
+
+    stat_size = path.stat().st_size
+    if stat_size > max_bytes:
+        raise ConfigurationSizeError(
+            f"Configuration file '{path.name}' ({stat_size} bytes) exceeds maximum allowed size "
+            f"of {max_bytes} bytes."
+        )
+
+    with path.open("rb") as handle:
+        raw = handle.read(max_bytes + 1)
+
+    if len(raw) > max_bytes:
+        raise ConfigurationSizeError(
+            f"Configuration file '{path.name}' exceeds maximum allowed size of {max_bytes} bytes."
+        )
+
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Configuration file '{path.name}' is not valid UTF-8: {exc}") from exc
+
+
+def serialize_snapshot(
+    snapshot: ConfigSnapshot,
+    *,
+    exclude_env_values: bool = False,
+) -> dict[str, Any]:
+    """Serialize a validated ConfigSnapshot to a JSON-compatible dictionary.
+
+    When `exclude_env_values=True` (used for backups), server environment variable values
+    are omitted while their variable names are preserved under `excluded_env_var_names`.
+    """
     validate_settings(snapshot.settings)
     for server in snapshot.servers:
         validate_server_config(server)
 
-    return {
+    serialized_servers: list[dict[str, Any]] = []
+    total_excluded = 0
+    for server in snapshot.servers:
+        entry: dict[str, Any] = {
+            "server_id": server.server_id,
+            "name": server.name,
+            "executable": server.executable,
+            "arguments": list(server.arguments),
+            "working_directory": server.working_directory,
+            "env_vars": {} if exclude_env_values else dict(server.env_vars),
+            "transport": server.transport,
+            "enabled": server.enabled,
+        }
+        if exclude_env_values:
+            excluded_names = sorted(server.env_vars.keys())
+            entry["excluded_env_var_names"] = excluded_names
+            total_excluded += len(excluded_names)
+        serialized_servers.append(entry)
+
+    payload: dict[str, Any] = {
         "schema_version": CONFIG_SCHEMA_VERSION,
         "settings": {
             "gateway": {
@@ -67,20 +139,14 @@ def serialize_snapshot(snapshot: ConfigSnapshot) -> dict[str, Any]:
             "auto_start_servers": snapshot.settings.auto_start_servers,
             "theme": snapshot.settings.theme,
         },
-        "servers": [
-            {
-                "server_id": server.server_id,
-                "name": server.name,
-                "executable": server.executable,
-                "arguments": list(server.arguments),
-                "working_directory": server.working_directory,
-                "env_vars": dict(server.env_vars),
-                "transport": server.transport,
-                "enabled": server.enabled,
-            }
-            for server in snapshot.servers
-        ],
+        "servers": serialized_servers,
     }
+    if exclude_env_values:
+        payload["backup_metadata"] = {
+            "env_var_values_excluded": True,
+            "excluded_env_var_count": total_excluded,
+        }
+    return payload
 
 
 def deserialize_snapshot(data: Any) -> ConfigSnapshot:
@@ -233,23 +299,36 @@ def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 class ConfigStorage:
-    """Persistent atomic JSON storage for non-secret OpenTunnel configuration."""
+    """Persistent atomic JSON storage for OpenTunnel configuration and sanitized backups."""
 
-    def __init__(self, config_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        config_path: Path | None = None,
+        *,
+        max_file_bytes: int = MAX_CONFIG_FILE_BYTES,
+    ) -> None:
+        if max_file_bytes <= 0:
+            raise ValueError("max_file_bytes must be positive.")
         self._path = config_path or (default_config_dir() / DEFAULT_CONFIG_FILENAME)
+        self._max_file_bytes = max_file_bytes
 
     @property
     def path(self) -> Path:
         """Return the configuration file path."""
         return self._path
 
+    @property
+    def max_file_bytes(self) -> int:
+        """Return the maximum permitted configuration/backup input file size in bytes."""
+        return self._max_file_bytes
+
     def save(self, snapshot: ConfigSnapshot) -> None:
-        """Validate and atomically write configuration to disk."""
-        payload = serialize_snapshot(snapshot)
+        """Validate and atomically write live configuration to disk."""
+        payload = serialize_snapshot(snapshot, exclude_env_values=False)
         atomic_write_json(self._path, payload)
 
     def load(self) -> LoadResult:
-        """Load and validate configuration, recovering gracefully from corrupt files."""
+        """Load and validate configuration, recovering from corrupt or oversized files."""
         if not self._path.exists():
             return LoadResult(
                 snapshot=ConfigSnapshot(settings=AppSettings(), servers=()),
@@ -257,7 +336,7 @@ class ConfigStorage:
             )
 
         try:
-            raw_text = self._path.read_text(encoding="utf-8")
+            raw_text = _read_bounded_text(self._path, max_bytes=self._max_file_bytes)
             decoded = json.loads(raw_text)
             snapshot = deserialize_snapshot(decoded)
             return LoadResult(snapshot=snapshot, loaded_from_disk=True)
@@ -277,15 +356,56 @@ class ConfigStorage:
             )
 
     def export_backup(self, destination: Path, snapshot: ConfigSnapshot) -> None:
-        """Export validated non-secret configuration backup to destination path."""
-        payload = serialize_snapshot(snapshot)
+        """Export validated configuration backup with environment variable values excluded."""
+        payload = serialize_snapshot(snapshot, exclude_env_values=True)
         atomic_write_json(destination, payload)
 
-    def import_backup(self, source: Path) -> ConfigSnapshot:
-        """Read, validate, and return a non-secret configuration backup."""
-        raw_text = source.read_text(encoding="utf-8")
+    def import_backup_with_report(self, source: Path) -> BackupImportReport:
+        """Read, validate, and return a backup snapshot along with omitted env var metadata."""
+        raw_text = _read_bounded_text(source, max_bytes=self._max_file_bytes)
         decoded = json.loads(raw_text)
-        return deserialize_snapshot(decoded)
+        snapshot = deserialize_snapshot(decoded)
+
+        excluded_pairs: list[tuple[str, tuple[str, ...]]] = []
+        raw_servers = decoded.get("servers", [])
+        if isinstance(raw_servers, list):
+            for item in raw_servers:
+                if not isinstance(item, dict):
+                    continue
+                raw_excluded = item.get("excluded_env_var_names")
+                if raw_excluded is None:
+                    continue
+                if not isinstance(raw_excluded, list) or not all(
+                    isinstance(name, str) and name.strip() for name in raw_excluded
+                ):
+                    raise ValueError(
+                        "Backup entry 'excluded_env_var_names' must be a list of strings."
+                    )
+                if raw_excluded:
+                    server_name = str(item.get("name", "")).strip() or str(
+                        item.get("server_id", "")
+                    )
+                    excluded_pairs.append((server_name, tuple(raw_excluded)))
+
+        env_values_excluded = bool(excluded_pairs)
+        raw_meta = decoded.get("backup_metadata")
+        if raw_meta is not None:
+            if not isinstance(raw_meta, dict):
+                raise ValueError("Configuration 'backup_metadata' must be a JSON object.")
+            raw_flag = raw_meta.get("env_var_values_excluded", False)
+            if not isinstance(raw_flag, bool):
+                raise ValueError("backup_metadata.env_var_values_excluded must be a boolean.")
+            env_values_excluded = env_values_excluded or raw_flag
+
+        return BackupImportReport(
+            snapshot=snapshot,
+            env_var_values_excluded=env_values_excluded,
+            excluded_env_vars=tuple(excluded_pairs),
+        )
+
+    def import_backup(self, source: Path) -> ConfigSnapshot:
+        """Read, validate, and return a configuration backup snapshot."""
+        return self.import_backup_with_report(source).snapshot
 
     def _quarantine_corrupt_file(self) -> Path | None:
         if not self._path.exists():

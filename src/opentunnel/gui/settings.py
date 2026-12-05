@@ -137,7 +137,8 @@ class SettingsPage(QWidget):
 
         gw_note = QLabel(
             "The local Streamable HTTP gateway binds to 127.0.0.1 only and always requires "
-            "authentication once activated in Phase 4.",
+            "bearer-token authentication on every endpoint. Changing the port while the gateway "
+            "is running requires a manual gateway restart.",
             gateway_card,
         )
         gw_note.setObjectName("CardMeta")
@@ -310,6 +311,7 @@ class SettingsPage(QWidget):
 
     def save_settings(self) -> None:
         """Validate and apply settings to AppState."""
+        previous_port = self._state.settings.gateway.port
         level_data = cast(LogLevel, str(self.log_level_combo.currentData() or "INFO"))
         candidate = AppSettings(
             gateway=GatewaySettings(
@@ -331,25 +333,74 @@ class SettingsPage(QWidget):
             self._show_feedback(str(exc), is_error=True)
             return
 
+        if self._state.gateway_running and candidate.gateway.port != previous_port:
+            self._show_feedback(
+                f"Settings saved. Stop and restart the running gateway to listen on port "
+                f"{candidate.gateway.port}.",
+                is_error=False,
+            )
+            return
+
         self._show_feedback("Settings saved.", is_error=False)
 
     def backup_config_to(self, destination: Path) -> None:
-        """Export non-secret configuration backup to the specified JSON path."""
+        """Export configuration backup with server environment variable values excluded."""
         storage = self._state.storage or ConfigStorage()
-        storage.export_backup(destination, self._state.snapshot())
+        snapshot = self._state.snapshot()
+        storage.export_backup(destination, snapshot)
+        excluded_count = sum(len(srv.env_vars) for srv in snapshot.servers)
         self._state.log(
-            "INFO", "Configuration", f"Exported configuration backup to '{destination}'."
+            "INFO",
+            "Configuration",
+            f"Exported configuration backup to '{destination}' "
+            f"({excluded_count} environment variable value(s) excluded).",
         )
-        self._show_feedback(f"Configuration backup saved to '{destination.name}'.", is_error=False)
+        if excluded_count > 0:
+            self._show_feedback(
+                f"Backup saved to '{destination.name}'. Excluded {excluded_count} server "
+                "environment variable value(s) (names preserved; values will not be restored).",
+                is_error=False,
+            )
+        else:
+            self._show_feedback(
+                f"Backup saved to '{destination.name}' (environment variable values are excluded "
+                "from backups by default).",
+                is_error=False,
+            )
 
     def restore_config_from(self, source: Path) -> None:
-        """Import and apply a validated non-secret configuration backup from JSON."""
+        """Import and apply a validated configuration backup, warning if env values were omitted."""
         storage = self._state.storage or ConfigStorage()
-        snapshot = storage.import_backup(source)
-        self._state.apply_snapshot(snapshot)
+        report = storage.import_backup_with_report(source)
+        self._state.apply_snapshot(report.snapshot)
         self.refresh()
+
+        if report.total_excluded_env_vars > 0:
+            affected = ", ".join(
+                f"{srv} ({', '.join(names)})" for srv, names in report.excluded_env_vars
+            )
+            msg = (
+                f"Configuration restored from '{source.name}' "
+                f"({len(report.snapshot.servers)} server(s)). "
+                f"Excluded environment variable values were NOT restored and must be "
+                f"re-entered manually: {affected}."
+            )
+            self._state.log("WARNING", "Configuration", msg)
+            self._show_feedback(msg, is_error=False)
+            return
+
+        if report.env_var_values_excluded:
+            self._show_feedback(
+                f"Configuration restored from '{source.name}' "
+                f"({len(report.snapshot.servers)} server(s)). "
+                "Backup excluded environment variable values.",
+                is_error=False,
+            )
+            return
+
         self._show_feedback(
-            f"Configuration restored from '{source.name}' ({len(snapshot.servers)} server(s)).",
+            f"Configuration restored from '{source.name}' "
+            f"({len(report.snapshot.servers)} server(s)).",
             is_error=False,
         )
 

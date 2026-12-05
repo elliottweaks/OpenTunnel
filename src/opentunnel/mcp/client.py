@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import os
 import tempfile
 from collections.abc import Callable
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
 from opentunnel import APP_NAME, __version__
-from opentunnel.configuration.settings import ServerConfig
+from opentunnel.configuration.settings import ServerConfig, default_config_dir
 from opentunnel.logging.logger import redact_sensitive_text
 from opentunnel.mcp.discovery import DiscoverySnapshot, discover_capabilities
 from opentunnel.mcp.transports import build_stdio_server_parameters
@@ -21,6 +22,161 @@ if TYPE_CHECKING:
     from mcp import ClientSession
 
 UnexpectedExitCallback = Callable[[str], None]
+
+STDERR_LOG_PREFIX = "opentunnel-stderr-"
+STDERR_LOG_SUFFIX = ".log"
+
+
+def default_runtime_dir() -> Path:
+    """Return the dedicated per-user runtime directory for temporary MCP stderr logs."""
+    return default_config_dir() / "runtime"
+
+
+def apply_restrictive_user_permissions(path: Path) -> None:
+    """Apply and verify restrictive current-user-only permissions on a runtime directory or file.
+
+    On Windows, applies a protected NTFS DACL via `SetNamedSecurityInfo` granting
+    `FILE_ALL_ACCESS` exclusively to the current process user's SID (with inheritance
+    enabled on directories), then reads back the security descriptor to verify
+    `SE_DACL_PROTECTED` and single-SID ownership. On POSIX, applies and verifies
+    `0o700` (directory) or `0o600` (file).
+
+    Fails closed by raising `McpClientError` if the security API is unavailable,
+    permission application fails, or post-write verification does not match.
+    """
+    if os.name == "nt":
+        try:
+            win32api: Any = importlib.import_module("win32api")
+            win32security: Any = importlib.import_module("win32security")
+            ntsecuritycon: Any = importlib.import_module("ntsecuritycon")
+        except Exception as exc:
+            raise McpClientError(
+                "Unable to enforce Windows NTFS ACLs for MCP runtime stderr protection "
+                f"(pywin32 security modules unavailable: {exc})."
+            ) from exc
+
+        token_handle: Any = None
+        try:
+            token_handle = win32security.OpenProcessToken(
+                win32api.GetCurrentProcess(),
+                win32security.TOKEN_QUERY,
+            )
+            user_sid = win32security.GetTokenInformation(
+                token_handle,
+                win32security.TokenUser,
+            )[0]
+            dacl = win32security.ACL()
+            ace_flags = (
+                win32security.OBJECT_INHERIT_ACE | win32security.CONTAINER_INHERIT_ACE
+                if path.is_dir()
+                else 0
+            )
+            dacl.AddAccessAllowedAceEx(
+                win32security.ACL_REVISION,
+                ace_flags,
+                ntsecuritycon.FILE_ALL_ACCESS,
+                user_sid,
+            )
+            win32security.SetNamedSecurityInfo(
+                str(path),
+                win32security.SE_FILE_OBJECT,
+                win32security.DACL_SECURITY_INFORMATION
+                | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                dacl,
+                None,
+            )
+
+            # Read back and verify the protected current-user-only DACL explicitly.
+            verified_sd = win32security.GetFileSecurity(
+                str(path),
+                win32security.DACL_SECURITY_INFORMATION,
+            )
+            control, _ = verified_sd.GetSecurityDescriptorControl()
+            if not bool(control & win32security.SE_DACL_PROTECTED):
+                raise McpClientError(
+                    f"Windows ACL verification failed for '{path}': DACL is not protected "
+                    "against inherited permissions."
+                )
+            verified_dacl = verified_sd.GetSecurityDescriptorDacl()
+            if verified_dacl is None or verified_dacl.GetAceCount() != 1:
+                raise McpClientError(
+                    f"Windows ACL verification failed for '{path}': expected exactly 1 ACE "
+                    "granting access solely to the current user."
+                )
+            ace = verified_dacl.GetAce(0)
+            if ace[2] != user_sid:
+                raise McpClientError(
+                    f"Windows ACL verification failed for '{path}': ACE SID does not match "
+                    "the current user."
+                )
+            return
+        except McpClientError:
+            raise
+        except Exception as exc:
+            raise McpClientError(
+                f"Failed to apply or verify restrictive Windows ACL on '{path}': {exc}"
+            ) from exc
+        finally:
+            if token_handle is not None:
+                with contextlib.suppress(Exception):
+                    win32api.CloseHandle(token_handle)
+
+    expected_mode = 0o700 if path.is_dir() else 0o600
+    try:
+        os.chmod(path, expected_mode)
+        actual_mode = path.stat().st_mode & 0o777
+    except OSError as exc:
+        raise McpClientError(f"Failed to apply restrictive permissions on '{path}': {exc}") from exc
+    if actual_mode != expected_mode:
+        raise McpClientError(
+            f"Permission verification failed for '{path}': expected {oct(expected_mode)}, "
+            f"got {oct(actual_mode)}."
+        )
+
+
+def ensure_runtime_dir(runtime_dir: Path | None = None) -> Path:
+    """Safely create the runtime directory, reject symlinks, and apply restrictive permissions."""
+    target = runtime_dir or default_runtime_dir()
+    if target.is_symlink():
+        raise McpClientError(f"Runtime directory '{target}' must not be a symbolic link.")
+    if target.exists() and not target.is_dir():
+        raise McpClientError(f"Runtime path '{target}' exists and is not a directory.")
+    target.mkdir(parents=True, exist_ok=True)
+    apply_restrictive_user_permissions(target)
+    return target
+
+
+def cleanup_abandoned_stderr_logs(runtime_dir: Path | None = None) -> int:
+    """Remove abandoned `opentunnel-stderr-*.log` files from the runtime directory safely.
+
+    Never deletes unrelated files, subdirectories, or symlinks. Tolerates per-file OS errors
+    (such as files held open by another running instance) without raising.
+    """
+    target = runtime_dir or default_runtime_dir()
+    if not target.exists() or target.is_symlink() or not target.is_dir():
+        return 0
+
+    removed = 0
+    try:
+        entries = list(target.iterdir())
+    except OSError:
+        return 0
+
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        if not (
+            entry.name.startswith(STDERR_LOG_PREFIX) and entry.name.endswith(STDERR_LOG_SUFFIX)
+        ):
+            continue
+        try:
+            entry.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,10 +208,12 @@ class McpStdioClient:
         *,
         on_unexpected_exit: UnexpectedExitCallback | None = None,
         health_poll_interval: float = 1.0,
+        runtime_dir: Path | None = None,
     ) -> None:
         self._config = config
         self._on_unexpected_exit = on_unexpected_exit
         self._health_poll_interval = health_poll_interval
+        self._runtime_dir = runtime_dir
 
         self._session: ClientSession | None = None
         self._discovery: DiscoverySnapshot | None = None
@@ -321,12 +479,23 @@ class McpStdioClient:
 
     def _allocate_stderr_path(self) -> Path:
         self._cleanup_stderr_path()
+        # Directory DACL is applied & verified FIRST so child files inherit user-only
+        # permissions atomically at kernel creation time (no broad-permission window).
+        target_dir = ensure_runtime_dir(self._runtime_dir)
         fd, raw_path = tempfile.mkstemp(
-            prefix=f"opentunnel-stderr-{self._config.server_id}-",
-            suffix=".log",
+            prefix=f"{STDERR_LOG_PREFIX}{self._config.server_id}-",
+            suffix=STDERR_LOG_SUFFIX,
+            dir=str(target_dir),
         )
         os.close(fd)
-        return Path(raw_path)
+        path = Path(raw_path)
+        try:
+            apply_restrictive_user_permissions(path)
+        except Exception:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            raise
+        return path
 
     def _cleanup_stderr_path(self) -> None:
         if self._stderr_path is not None:

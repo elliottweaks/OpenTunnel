@@ -14,7 +14,12 @@ from opentunnel.configuration.settings import (
     LoggingSettings,
     ServerConfig,
 )
-from opentunnel.configuration.storage import ConfigSnapshot, ConfigStorage
+from opentunnel.configuration.storage import (
+    MAX_CONFIG_FILE_BYTES,
+    ConfigSnapshot,
+    ConfigStorage,
+    ConfigurationSizeError,
+)
 
 
 def test_storage_save_and_load_round_trip(tmp_path: Path) -> None:
@@ -119,3 +124,119 @@ def test_app_state_persists_and_restores_backup(tmp_path: Path) -> None:
     bad_backup.write_text('{"schema_version": 99}', encoding="utf-8")
     with pytest.raises(ValueError, match="schema_version"):
         storage.import_backup(bad_backup)
+
+
+def test_backup_excludes_env_var_values_while_preserving_names_and_live_config(
+    tmp_path: Path,
+) -> None:
+    """Default backups omit server env_var secret values while preserving names and live config."""
+    config_file = tmp_path / "config.json"
+    storage = ConfigStorage(config_file)
+    snapshot = ConfigSnapshot(
+        settings=AppSettings(),
+        servers=(
+            ServerConfig(
+                server_id="srv_secret_test",
+                name="Secret Env MCP",
+                executable="python",
+                env_vars={
+                    "GITHUB_TOKEN": "ghp_super_secret_github_value_123456",
+                    "OPENAI_API_KEY": "sk-super-secret-openai-value-987654",
+                    "CUSTOM_SERVICE_SECRET": "my-custom-secret-value-xyz",
+                },
+            ),
+        ),
+    )
+
+    # Live config.json preserves server env_vars normally
+    storage.save(snapshot)
+    loaded_live = storage.load()
+    assert loaded_live.loaded_from_disk is True
+    assert loaded_live.snapshot.servers[0].env_vars["GITHUB_TOKEN"] == (
+        "ghp_super_secret_github_value_123456"
+    )
+
+    # Exported backup excludes ALL env_var values while preserving names
+    backup_file = tmp_path / "safe-backup.json"
+    storage.export_backup(backup_file, snapshot)
+    raw_backup = backup_file.read_text(encoding="utf-8")
+    for secret_val in (
+        "ghp_super_secret_github_value_123456",
+        "sk-super-secret-openai-value-987654",
+        "my-custom-secret-value-xyz",
+    ):
+        assert secret_val not in raw_backup
+
+    decoded = json.loads(raw_backup)
+    assert decoded["backup_metadata"]["env_var_values_excluded"] is True
+    assert decoded["backup_metadata"]["excluded_env_var_count"] == 3
+    assert decoded["servers"][0]["env_vars"] == {}
+    assert decoded["servers"][0]["excluded_env_var_names"] == [
+        "CUSTOM_SERVICE_SECRET",
+        "GITHUB_TOKEN",
+        "OPENAI_API_KEY",
+    ]
+
+    # Import report explicitly surfaces excluded env var names
+    report = storage.import_backup_with_report(backup_file)
+    assert report.env_var_values_excluded is True
+    assert report.total_excluded_env_vars == 3
+    assert report.excluded_env_vars == (
+        ("Secret Env MCP", ("CUSTOM_SERVICE_SECRET", "GITHUB_TOKEN", "OPENAI_API_KEY")),
+    )
+    assert report.snapshot.servers[0].env_vars == {}
+
+
+def test_config_and_backup_enforce_max_file_size_boundaries(tmp_path: Path) -> None:
+    """Files below/at limit load cleanly; oversized files fail safely without harming live data."""
+    assert MAX_CONFIG_FILE_BYTES == 2 * 1024 * 1024
+
+    limit = 4096
+    config_file = tmp_path / "config.json"
+    storage = ConfigStorage(config_file, max_file_bytes=limit)
+    valid_snapshot = ConfigSnapshot(
+        settings=AppSettings(gateway=GatewaySettings(port=9123)),
+        servers=(ServerConfig(server_id="srv_ok", name="Valid MCP", executable="python"),),
+    )
+    storage.save(valid_snapshot)
+    original_config_bytes = config_file.read_bytes()
+
+    # Exact boundary (== limit) via trailing whitespace succeeds
+    exact_backup = tmp_path / "exact-limit.json"
+    storage.export_backup(exact_backup, valid_snapshot)
+    base_bytes = exact_backup.read_bytes()
+    assert len(base_bytes) < limit
+    exact_backup.write_bytes(base_bytes + b" " * (limit - len(base_bytes)))
+    assert exact_backup.stat().st_size == limit
+    imported_exact = storage.import_backup(exact_backup)
+    assert imported_exact.settings.gateway.port == 9123
+
+    # Above boundary (limit + 1) fails cleanly AND does NOT touch or quarantine valid config.json
+    oversized_backup = tmp_path / "oversized-backup.json"
+    oversized_backup.write_bytes(base_bytes + b" " * (limit - len(base_bytes) + 1))
+    assert oversized_backup.stat().st_size == limit + 1
+    with pytest.raises(ConfigurationSizeError, match="exceeds maximum allowed size"):
+        storage.import_backup(oversized_backup)
+
+    # Valid existing config.json must remain untouched and unquarantined
+    assert config_file.exists()
+    assert config_file.read_bytes() == original_config_bytes
+    assert list(tmp_path.glob("config.json.corrupt.*.bak")) == []
+
+    # Truncated backup fails cleanly without touching live config.json
+    truncated_backup = tmp_path / "truncated.json"
+    truncated_backup.write_text('{"schema_version": 1, "settings":', encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        storage.import_backup(truncated_backup)
+    assert config_file.read_bytes() == original_config_bytes
+
+    # Oversized live config.json is safely quarantined and falls back to defaults
+    oversized_live = tmp_path / "live_oversized.json"
+    oversized_live.write_bytes(b" " * (limit + 1))
+    live_result = ConfigStorage(oversized_live, max_file_bytes=limit).load()
+    assert live_result.loaded_from_disk is False
+    assert live_result.warning is not None
+    assert "exceeds maximum allowed size" in live_result.warning
+    assert live_result.corrupt_backup_path is not None
+    assert live_result.corrupt_backup_path.exists()
+    assert live_result.snapshot.settings == AppSettings()

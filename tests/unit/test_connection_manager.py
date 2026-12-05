@@ -88,3 +88,73 @@ def test_sanitize_user_agent_redacts_secrets_and_control_chars() -> None:
     assert "\n" not in sanitized
     assert "ot_AbCdEfGhIjKlMnOpQrStUvWxYz1234" not in sanitized
     assert "[REDACTED]" in sanitized
+
+
+def test_sse_stream_closure_is_idempotent_and_isolated_across_clients() -> None:
+    """Closing Client A's session + SSE stream never decrements Client B's active SSE count."""
+    mgr = ConnectionManager()
+    mgr.register_session(
+        "sess-client-A", client_address="127.0.0.1:1001", user_agent="A", associated_target="/mcp"
+    )
+    mgr.register_session(
+        "sess-client-B", client_address="127.0.0.1:1002", user_agent="B", associated_target="/mcp"
+    )
+
+    # 1. Client A opens an SSE stream
+    stream_a = mgr.open_sse_stream("sess-client-A")
+    # 2. Client B opens an SSE stream
+    stream_b = mgr.open_sse_stream("sess-client-B")
+    assert mgr.active_sse_stream_count == 2
+
+    # 3. Client A closes its session while its SSE stream coroutine is still unwinding
+    mgr.close_session("sess-client-A", state="closed", reason="client_terminated")
+    assert mgr.active_session_count == 1
+    assert mgr.active_sse_stream_count == 1
+
+    # 4. Client A's SSE coroutine exits and calls close_sse_stream (must be an idempotent no-op)
+    assert mgr.close_sse_stream("sess-client-A", stream_id=stream_a) is False
+    # Duplicate close call is also a no-op
+    assert mgr.close_sse_stream("sess-client-A", stream_id=stream_a) is False
+
+    # 5. Client B's stream MUST still be counted accurately
+    assert mgr.active_sse_stream_count == 1
+    assert mgr.has_active_streams("sess-client-B") is True
+
+    # 6. Client B finishes -> all counters reach zero cleanly
+    assert mgr.close_sse_stream("sess-client-B", stream_id=stream_b) is True
+    assert mgr.close_sse_stream("sess-client-B", stream_id=stream_b) is False
+    mgr.close_session("sess-client-B", state="closed", reason="client_terminated")
+    assert mgr.active_session_count == 0
+    assert mgr.active_sse_stream_count == 0
+
+
+def test_sse_and_session_counters_remain_consistent_under_concurrency() -> None:
+    """Concurrent multi-threaded session/SSE open and close calls never drift or go negative."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    mgr = ConnectionManager(max_history=200)
+
+    def _client_lifecycle(idx: int) -> None:
+        sid = f"concurrent-sess-{idx:04d}"
+        mgr.register_session(
+            sid, client_address="127.0.0.1", user_agent="Stress", associated_target="/mcp"
+        )
+        s1 = mgr.open_sse_stream(sid)
+        s2 = mgr.open_sse_stream(sid)
+        if idx % 2 == 0:
+            # Session DELETE races ahead of SSE coroutine cleanup
+            mgr.close_session(sid, state="closed", reason="client_terminated")
+            mgr.close_sse_stream(sid, stream_id=s1)
+            mgr.close_sse_stream(sid, stream_id=s2)
+        else:
+            # SSE streams close before session DELETE
+            mgr.close_sse_stream(sid, stream_id=s1)
+            mgr.close_sse_stream(sid, stream_id=s2)
+            mgr.close_sse_stream(sid, stream_id=s2)  # duplicate close
+            mgr.close_session(sid, state="closed", reason="client_terminated")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(_client_lifecycle, range(60)))
+
+    assert mgr.active_session_count == 0
+    assert mgr.active_sse_stream_count == 0

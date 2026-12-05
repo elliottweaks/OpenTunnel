@@ -48,7 +48,11 @@ def _make_example_server(
     )
 
 
-def _build_gateway_stack() -> tuple[
+def _build_gateway_stack(
+    *,
+    max_sessions: int | None = 128,
+    session_idle_timeout: float | None = 1800.0,
+) -> tuple[
     AppState,
     ServerManager,
     TokenAuthenticator,
@@ -66,7 +70,10 @@ def _build_gateway_stack() -> tuple[
     authenticator = TokenAuthenticator(InMemoryCredentialStore())
     token = authenticator.generate_token()
     state.set_auth_token_configured(True)
-    registry = SessionRegistry()
+    registry = SessionRegistry(
+        session_idle_timeout_seconds=session_idle_timeout,
+        max_sessions=max_sessions,
+    )
     conn_mgr = ConnectionManager()
     proxy = McpProxy(state, server_manager, registry)
     gateway = GatewayServer(
@@ -75,6 +82,8 @@ def _build_gateway_stack() -> tuple[
         authenticator=authenticator,
         session_registry=registry,
         connection_manager=conn_mgr,
+        session_idle_timeout=session_idle_timeout,
+        max_sessions=max_sessions,
     )
     return state, server_manager, authenticator, registry, conn_mgr, gateway, token
 
@@ -464,6 +473,179 @@ async def test_gateway_port_conflict_restart_and_socket_cleanup() -> None:
                 headers={"Authorization": f"Bearer {token}"},
             )
             assert resp.status_code == 200
+    finally:
+        await gateway.stop()
+        await server_manager.stop_all()
+
+
+async def test_session_capacity_limit_concurrent_boundary_and_delete_recovery() -> None:
+    """Gateway enforces max_sessions atomically under concurrent initializes and frees on DELETE."""
+    from opentunnel.mcp.sdk_compat import get_active_session_ids
+
+    _state, server_manager, _auth, registry, conn_mgr, gateway, token = _build_gateway_stack(
+        max_sessions=2,
+        session_idle_timeout=60.0,
+    )
+    port = _free_loopback_port()
+    await gateway.start(host="127.0.0.1", port=port)
+    base_url = f"http://127.0.0.1:{port}"
+
+    try:
+        async with httpx2.AsyncClient() as http:
+            # Launch 5 simultaneous opening POST /mcp requests against max_sessions=2
+            results = await asyncio.gather(
+                *(_raw_initialize_http(http, f"{base_url}/mcp", token) for _ in range(5))
+            )
+            succeeded = [sid for status, sid in results if status == 200 and sid is not None]
+            rejected = [status for status, _ in results if status == 503]
+
+            assert len(succeeded) == 2
+            assert len(rejected) == 3
+
+            # Official SDK, SessionRegistry, and ConnectionManager must all match exactly
+            assert gateway._session_manager is not None
+            sdk_ids = get_active_session_ids(gateway._session_manager)
+            assert sdk_ids == frozenset(succeeded)
+            assert registry.session_ids() == frozenset(succeeded)
+            assert conn_mgr.active_session_ids() == frozenset(succeeded)
+
+            # Explicit DELETE frees one slot -> a 3rd client can now initialize cleanly
+            del_resp = await http.delete(
+                f"{base_url}/mcp",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Mcp-Session-Id": succeeded[0],
+                },
+            )
+            assert del_resp.status_code in (200, 204)
+            assert succeeded[0] not in registry.session_ids()
+            assert succeeded[0] not in conn_mgr.active_session_ids()
+
+            status_3, sid_3 = await _raw_initialize_http(http, f"{base_url}/mcp", token)
+            assert status_3 == 200 and sid_3 is not None
+            assert len(registry.session_ids()) == 2
+            assert get_active_session_ids(gateway._session_manager) == registry.session_ids()
+    finally:
+        await gateway.stop()
+        await server_manager.stop_all()
+
+
+async def test_coordinated_idle_expiry_preserves_active_sessions_and_restarts_cleanly() -> None:
+    """Idle sessions expire consistently across SDK/registries while active SSE sessions survive."""
+    from opentunnel.mcp.sdk_compat import get_active_session_ids
+
+    _state, server_manager, _auth, registry, conn_mgr, gateway, token = _build_gateway_stack(
+        max_sessions=8,
+        session_idle_timeout=0.35,
+    )
+    port = _free_loopback_port()
+    await gateway.start(host="127.0.0.1", port=port)
+    base_url = f"http://127.0.0.1:{port}"
+
+    try:
+        async with httpx2.AsyncClient() as http:
+            # Session 1: initialized and left completely idle (no GET SSE stream, no requests)
+            status_idle, idle_sid = await _raw_initialize_http(http, f"{base_url}/mcp", token)
+            assert status_idle == 200 and idle_sid is not None
+
+            # Session 2: initialized AND holds an active persistent GET SSE stream
+            status_active, active_sid = await _raw_initialize_http(http, f"{base_url}/mcp", token)
+            assert status_active == 200 and active_sid is not None
+
+            sse_open = asyncio.Event()
+
+            async def _hold_active_sse() -> None:
+                async with http.stream(
+                    "GET",
+                    f"{base_url}/mcp",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Accept": "text/event-stream",
+                        "Mcp-Session-Id": active_sid,
+                    },
+                    timeout=10.0,
+                ) as resp:
+                    assert resp.status_code == 200
+                    sse_open.set()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        async for _ in resp.aiter_bytes():
+                            pass
+
+            sse_task = asyncio.create_task(_hold_active_sse())
+            await asyncio.wait_for(sse_open.wait(), timeout=5.0)
+
+            try:
+                # Wait for idle_sid to expire via SDK idle_scope + coordinated sweeper
+                for _ in range(30):
+                    if (
+                        idle_sid not in registry.session_ids()
+                        and idle_sid not in conn_mgr.active_session_ids()
+                    ):
+                        break
+                    await asyncio.sleep(0.05)
+
+                assert gateway._session_manager is not None
+                sdk_ids = get_active_session_ids(gateway._session_manager)
+
+                # Idle session must be gone from SDK, SessionRegistry, and ConnectionManager
+                assert idle_sid not in sdk_ids
+                assert idle_sid not in registry.session_ids()
+                assert idle_sid not in conn_mgr.active_session_ids()
+                assert any(
+                    rec.close_reason == "idle_timeout"
+                    for rec in conn_mgr.snapshot().historical_sessions
+                )
+
+                # Reusing expired idle_sid returns 404
+                reused = await http.post(
+                    f"{base_url}/mcp",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream",
+                        "Mcp-Session-Id": idle_sid,
+                    },
+                    json={"jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {}},
+                )
+                assert reused.status_code == 404
+
+                # Active streaming session MUST still be preserved in SDK and registries!
+                assert active_sid in sdk_ids
+                assert active_sid in registry.session_ids()
+                assert active_sid in conn_mgr.active_session_ids()
+                assert conn_mgr.active_sse_stream_count >= 1
+
+                # Active session can still invoke tools/list cleanly
+                active_resp = await http.post(
+                    f"{base_url}/mcp",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream",
+                        "Mcp-Session-Id": active_sid,
+                    },
+                    json={"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {}},
+                )
+                assert active_resp.status_code == 200
+            finally:
+                sse_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await sse_task
+
+            # Gateway shutdown while sweeper is running cleanly cancels sweeper and clears state
+            assert gateway._sweeper_task is not None
+            await gateway.stop()
+            assert gateway._sweeper_task is None
+            assert registry.session_ids() == frozenset()
+            assert conn_mgr.active_session_count == 0
+            assert conn_mgr.active_sse_stream_count == 0
+
+            # Gateway restart creates a fresh sweeper and session manager cleanly
+            await gateway.start(host="127.0.0.1", port=port)
+            assert gateway._sweeper_task is not None
+            assert not gateway._sweeper_task.done()
+            status_new, new_sid = await _raw_initialize_http(http, f"{base_url}/mcp", token)
+            assert status_new == 200 and new_sid is not None
     finally:
         await gateway.stop()
         await server_manager.stop_all()

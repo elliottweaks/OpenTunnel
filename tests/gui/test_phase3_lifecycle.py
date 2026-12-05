@@ -91,14 +91,32 @@ def test_settings_backup_and_restore_from_gui(qtbot: QtBot, tmp_path: Path) -> N
     qtbot.addWidget(window)
     window.navigate_to("settings")
 
-    state.add_server(ServerConfig(name="Backed Up Server", executable=sys.executable))
+    state.add_server(
+        ServerConfig(
+            name="Backed Up Server",
+            executable=sys.executable,
+            env_vars={"GITHUB_TOKEN": "ghp_secret_gui_backup_value"},
+        )
+    )
     backup_path = tmp_path / "opentunnel-backup.json"
     window.settings_page.backup_config_to(backup_path)
     assert backup_path.exists()
+    assert "ghp_secret_gui_backup_value" not in backup_path.read_text(encoding="utf-8")
+    assert "Excluded" in window.settings_page.feedback_label.text()
 
     state.remove_server(state.servers()[0].server_id)
     assert state.servers() == ()
 
     window.settings_page.restore_config_from(backup_path)
     assert [s.name for s in state.servers()] == ["Backed Up Server"]
+    assert state.servers()[0].env_vars == {}
+    assert "NOT restored" in window.settings_page.feedback_label.text()
+    assert "GITHUB_TOKEN" in window.settings_page.feedback_label.text()
+
+    # Changing gateway port while gateway is running notifies user without silently restarting
+    state.set_gateway_status(running=True, state="running", listening_address="127.0.0.1:8765")
+    window.settings_page.port_spin.setValue(9456)
+    window.settings_page.save_settings()
+    assert "restart" in window.settings_page.feedback_label.text().lower()
+    assert state.gateway_running is True
     window.close()

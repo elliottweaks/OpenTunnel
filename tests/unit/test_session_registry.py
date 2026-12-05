@@ -207,3 +207,37 @@ async def test_concurrent_requests_preserve_independent_session_isolation() -> N
         _worker("sess-c-3", "/mcp", None),
     )
     assert current_validated_session() is None
+
+
+def test_session_registry_enforces_capacity_and_preserves_touched_sessions() -> None:
+    """SessionRegistry enforces max_sessions, reclaims expired slots, and honors touch_session."""
+    t0 = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
+    registry = SessionRegistry(session_idle_timeout_seconds=10.0, max_sessions=2)
+
+    registry.register_session(
+        "sess-cap-1", scope=RoutingScope.aggregated(), token_generation=1, now=t0
+    )
+    registry.register_session(
+        "sess-cap-2", scope=RoutingScope.aggregated(), token_generation=1, now=t0
+    )
+
+    # Third session while both are active fails with capacity_exceeded
+    with pytest.raises(SessionOwnershipError) as exc_info:
+        registry.register_session(
+            "sess-cap-3",
+            scope=RoutingScope.aggregated(),
+            token_generation=1,
+            now=t0 + timedelta(seconds=5),
+        )
+    assert exc_info.value.reason == "capacity_exceeded"
+
+    # Touch sess-cap-1 at t+8s so it stays alive while sess-cap-2 expires at t+12s
+    assert registry.touch_session("sess-cap-1", now=t0 + timedelta(seconds=8)) is True
+    t_later = t0 + timedelta(seconds=12)
+    assert registry.expired_session_ids(now=t_later) == ("sess-cap-2",)
+
+    # Registering sess-cap-3 at t+12s purges expired sess-cap-2 while preserving touched sess-cap-1
+    registry.register_session(
+        "sess-cap-3", scope=RoutingScope.aggregated(), token_generation=1, now=t_later
+    )
+    assert registry.session_ids() == frozenset({"sess-cap-1", "sess-cap-3"})

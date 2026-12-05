@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from threading import RLock
 from typing import Literal
@@ -85,8 +85,12 @@ class _MutableSession:
     last_activity_at: datetime
     request_count: int = 0
     error_count: int = 0
-    active_sse_streams: int = 0
+    sse_stream_ids: set[str] = field(default_factory=set)
     last_error: str | None = None
+
+    @property
+    def active_sse_streams(self) -> int:
+        return len(self.sse_stream_ids)
 
     def snapshot(
         self,
@@ -95,10 +99,11 @@ class _MutableSession:
         closed_at: datetime | None = None,
         close_reason: str | None = None,
     ) -> ConnectionRecord:
+        stream_count = len(self.sse_stream_ids)
         effective_state: SessionMonitorState
         if state is not None:
             effective_state = state
-        elif self.active_sse_streams > 0:
+        elif stream_count > 0:
             effective_state = "active_sse"
         else:
             effective_state = "active"
@@ -112,7 +117,7 @@ class _MutableSession:
             last_activity_at=self.last_activity_at,
             request_count=self.request_count,
             error_count=self.error_count,
-            active_sse_streams=self.active_sse_streams,
+            active_sse_streams=stream_count,
             last_error=self.last_error,
             closed_at=closed_at,
             close_reason=close_reason,
@@ -141,7 +146,8 @@ class ConnectionManager:
         self._lock = RLock()
         self._active: dict[str, _MutableSession] = {}
         self._history: deque[ConnectionRecord] = deque(maxlen=max_history)
-        self._active_sse_total = 0
+        self._active_sse_streams: dict[str, str | None] = {}
+        self._next_stream_seq = 0
 
         self._total_requests = 0
         self._in_flight_requests = 0
@@ -178,7 +184,7 @@ class ConnectionManager:
             return MonitoringSnapshot(
                 active_sessions=active,
                 historical_sessions=history,
-                active_sse_streams=self._active_sse_total,
+                active_sse_streams=len(self._active_sse_streams),
                 http_metrics=metrics,
             )
 
@@ -192,7 +198,18 @@ class ConnectionManager:
     def active_sse_stream_count(self) -> int:
         """Return count of currently open SSE streams."""
         with self._lock:
-            return self._active_sse_total
+            return len(self._active_sse_streams)
+
+    def active_session_ids(self) -> frozenset[str]:
+        """Return the set of currently tracked active MCP session IDs."""
+        with self._lock:
+            return frozenset(self._active.keys())
+
+    def has_active_streams(self, session_id: str) -> bool:
+        """Return True if the session currently owns at least one open SSE stream."""
+        with self._lock:
+            entry = self._active.get(session_id)
+            return entry is not None and len(entry.sse_stream_ids) > 0
 
     def begin_http_request(self) -> None:
         """Record arrival of a discrete HTTP request."""
@@ -265,38 +282,75 @@ class ConnectionManager:
         self._notify(listeners)
         return record
 
-    def open_sse_stream(self, session_id: str | None) -> None:
-        """Increment live SSE stream count when a streaming response starts."""
-        now = datetime.now(UTC)
-        with self._lock:
-            self._active_sse_total += 1
-            if session_id is not None and session_id in self._active:
-                entry = self._active[session_id]
-                entry.active_sse_streams += 1
-                entry.last_activity_at = now
-            listeners = tuple(self._listeners)
-        self._notify(listeners)
-
-    def close_sse_stream(
+    def open_sse_stream(
         self,
         session_id: str | None,
         *,
+        stream_id: str | None = None,
+    ) -> str:
+        """Register a unique open SSE stream idempotently and return its stream_id."""
+        now = datetime.now(UTC)
+        with self._lock:
+            if stream_id is None:
+                self._next_stream_seq += 1
+                resolved_id = f"sse-{self._next_stream_seq}"
+            else:
+                resolved_id = stream_id
+
+            if resolved_id in self._active_sse_streams:
+                return resolved_id
+
+            self._active_sse_streams[resolved_id] = session_id
+            if session_id is not None and session_id in self._active:
+                entry = self._active[session_id]
+                entry.sse_stream_ids.add(resolved_id)
+                entry.last_activity_at = now
+            listeners = tuple(self._listeners)
+        self._notify(listeners)
+        return resolved_id
+
+    def close_sse_stream(
+        self,
+        session_id: str | None = None,
+        *,
+        stream_id: str | None = None,
         error_message: str | None = None,
-    ) -> None:
-        """Decrement live SSE stream count when a stream ends or disconnects unexpectedly."""
+    ) -> bool:
+        """Close a specific SSE stream idempotently without affecting unrelated streams.
+
+        Returns True if an active stream was closed, or False if it was already closed
+        (for example, by a prior `close_session()` or duplicate cleanup call).
+        """
         now = datetime.now(UTC)
         safe_error = redact_sensitive_text(error_message) if error_message else None
         with self._lock:
-            self._active_sse_total = max(0, self._active_sse_total - 1)
-            if session_id is not None and session_id in self._active:
-                entry = self._active[session_id]
-                entry.active_sse_streams = max(0, entry.active_sse_streams - 1)
+            target_id: str | None = None
+            target_session_id: str | None = session_id
+            if stream_id is not None:
+                if stream_id not in self._active_sse_streams:
+                    return False
+                target_id = stream_id
+                target_session_id = self._active_sse_streams.pop(stream_id)
+            else:
+                # Backwards-compatible fallback when caller does not supply a stream_id.
+                for candidate_id, owner_sid in self._active_sse_streams.items():
+                    if owner_sid == session_id:
+                        target_id = candidate_id
+                        break
+                if target_id is None:
+                    return False
+                target_session_id = self._active_sse_streams.pop(target_id)
+
+            if target_session_id is not None and target_session_id in self._active:
+                entry = self._active[target_session_id]
+                entry.sse_stream_ids.discard(target_id)
                 entry.last_activity_at = now
                 if safe_error:
                     entry.error_count += 1
                     entry.last_error = safe_error
             listeners = tuple(self._listeners)
         self._notify(listeners)
+        return True
 
     def close_session(
         self,
@@ -306,15 +360,15 @@ class ConnectionManager:
         reason: str = "client_terminated",
         now: datetime | None = None,
     ) -> ConnectionRecord | None:
-        """Move an active MCP session to historical connections cleanly."""
+        """Move an active MCP session and its tracked SSE streams to historical connections."""
         timestamp = now or datetime.now(UTC)
         with self._lock:
             entry = self._active.pop(session_id, None)
             if entry is None:
                 return None
-            if entry.active_sse_streams > 0:
-                self._active_sse_total = max(0, self._active_sse_total - entry.active_sse_streams)
-                entry.active_sse_streams = 0
+            for owned_stream_id in entry.sse_stream_ids:
+                self._active_sse_streams.pop(owned_stream_id, None)
+            entry.sse_stream_ids.clear()
             record = entry.snapshot(state=state, closed_at=timestamp, close_reason=reason)
             self._history.append(record)
             listeners = tuple(self._listeners)
@@ -331,17 +385,17 @@ class ConnectionManager:
         now = datetime.now(UTC)
         with self._lock:
             if not self._active:
-                if self._active_sse_total != 0:
-                    self._active_sse_total = 0
+                if self._active_sse_streams:
+                    self._active_sse_streams.clear()
                 return ()
             archived: list[ConnectionRecord] = []
             for entry in self._active.values():
-                entry.active_sse_streams = 0
+                entry.sse_stream_ids.clear()
                 record = entry.snapshot(state=state, closed_at=now, close_reason=reason)
                 self._history.append(record)
                 archived.append(record)
             self._active.clear()
-            self._active_sse_total = 0
+            self._active_sse_streams.clear()
             listeners = tuple(self._listeners)
         self._notify(listeners)
         return tuple(archived)

@@ -1,0 +1,297 @@
+"""Dashboard page displaying live OpenTunnel application state and quick actions."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from opentunnel.application.events import AppState
+from opentunnel.gui.widgets.status_card import StatusCard, StatusTone
+
+
+class DashboardPage(QWidget):
+    """Main overview page backed exclusively by real AppState values."""
+
+    navigate_requested = Signal(str)
+    add_server_requested = Signal()
+
+    def __init__(self, state: AppState, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("SectionPage")
+        self._state = state
+
+        self._gateway_card: StatusCard
+        self._servers_card: StatusCard
+        self._connections_card: StatusCard
+        self._health_card: StatusCard
+        self._address_card: StatusCard
+        self._events_card: QFrame
+        self._events_container: QVBoxLayout
+
+        self._build_ui()
+        self.refresh()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea(self)
+        scroll.setObjectName("PageScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        content = QWidget(scroll)
+        content.setObjectName("SectionPage")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(32, 28, 32, 28)
+        layout.setSpacing(22)
+
+        # Page header
+        header = QVBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(6)
+
+        title = QLabel("Dashboard", content)
+        title.setObjectName("SectionTitle")
+
+        subtitle = QLabel(
+            "Live overview of gateway status, configured MCP servers, health, and recent events.",
+            content,
+        )
+        subtitle.setObjectName("SectionSubtitle")
+        subtitle.setWordWrap(True)
+
+        header.addWidget(title)
+        header.addWidget(subtitle)
+        layout.addLayout(header)
+
+        # Status cards grid
+        cards_grid = QGridLayout()
+        cards_grid.setHorizontalSpacing(14)
+        cards_grid.setVerticalSpacing(14)
+
+        self._gateway_card = StatusCard(
+            "Gateway Status", "Stopped", "Not started (Phase 4)", parent=content
+        )
+        self._servers_card = StatusCard(
+            "Configured Servers", "0", "No MCP servers added", parent=content
+        )
+        self._connections_card = StatusCard(
+            "Active Connections", "0", "Gateway inactive", parent=content
+        )
+        self._health_card = StatusCard(
+            "Server Health", "Idle", "No servers configured", parent=content
+        )
+        self._address_card = StatusCard(
+            "Listening Address",
+            self._state.settings.gateway.listening_address,
+            "Localhost only — Inactive",
+            parent=content,
+        )
+
+        cards_grid.addWidget(self._gateway_card, 0, 0)
+        cards_grid.addWidget(self._servers_card, 0, 1)
+        cards_grid.addWidget(self._connections_card, 0, 2)
+        cards_grid.addWidget(self._health_card, 1, 0)
+        cards_grid.addWidget(self._address_card, 1, 1, 1, 2)
+        cards_grid.setColumnStretch(0, 1)
+        cards_grid.setColumnStretch(1, 1)
+        cards_grid.setColumnStretch(2, 1)
+        layout.addLayout(cards_grid)
+
+        # Quick actions card
+        actions_card = QFrame(content)
+        actions_card.setObjectName("SurfaceCard")
+        actions_layout = QVBoxLayout(actions_card)
+        actions_layout.setContentsMargins(22, 18, 22, 18)
+        actions_layout.setSpacing(12)
+
+        actions_title = QLabel("Quick Actions", actions_card)
+        actions_title.setObjectName("CardTitle")
+        actions_layout.addWidget(actions_title)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+
+        self.add_server_btn = QPushButton("Add MCP Server", actions_card)
+        self.add_server_btn.setObjectName("PrimaryButton")
+        self.add_server_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_server_btn.clicked.connect(self.add_server_requested.emit)
+
+        self.manage_servers_btn = QPushButton("Manage Servers", actions_card)
+        self.manage_servers_btn.setObjectName("SecondaryButton")
+        self.manage_servers_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.manage_servers_btn.clicked.connect(lambda: self.navigate_requested.emit("servers"))
+
+        self.view_logs_btn = QPushButton("View Activity Logs", actions_card)
+        self.view_logs_btn.setObjectName("SecondaryButton")
+        self.view_logs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.view_logs_btn.clicked.connect(lambda: self.navigate_requested.emit("logs"))
+
+        self.open_settings_btn = QPushButton("Configure Settings", actions_card)
+        self.open_settings_btn.setObjectName("SecondaryButton")
+        self.open_settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_settings_btn.clicked.connect(lambda: self.navigate_requested.emit("settings"))
+
+        btn_row.addWidget(self.add_server_btn)
+        btn_row.addWidget(self.manage_servers_btn)
+        btn_row.addWidget(self.view_logs_btn)
+        btn_row.addWidget(self.open_settings_btn)
+        btn_row.addStretch()
+        actions_layout.addLayout(btn_row)
+        layout.addWidget(actions_card)
+
+        # Recent events card
+        self._events_card = QFrame(content)
+        self._events_card.setObjectName("SurfaceCard")
+        events_outer = QVBoxLayout(self._events_card)
+        events_outer.setContentsMargins(22, 18, 22, 18)
+        events_outer.setSpacing(12)
+
+        events_header = QHBoxLayout()
+        events_title = QLabel("Recent Events", self._events_card)
+        events_title.setObjectName("CardTitle")
+
+        view_all_btn = QPushButton("Open Full Logs", self._events_card)
+        view_all_btn.setObjectName("LinkButton")
+        view_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        view_all_btn.clicked.connect(lambda: self.navigate_requested.emit("logs"))
+
+        events_header.addWidget(events_title)
+        events_header.addStretch()
+        events_header.addWidget(view_all_btn)
+        events_outer.addLayout(events_header)
+
+        self._events_container = QVBoxLayout()
+        self._events_container.setContentsMargins(0, 0, 0, 0)
+        self._events_container.setSpacing(8)
+        events_outer.addLayout(self._events_container)
+
+        layout.addWidget(self._events_card)
+        layout.addStretch()
+
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+
+    def refresh(self) -> None:
+        """Synchronize all dashboard cards and recent events from AppState."""
+        servers = self._state.servers()
+        total_servers = len(servers)
+        enabled_servers = sum(1 for server in servers if server.enabled)
+        running_servers = self._state.running_server_count
+
+        if self._state.gateway_running:
+            self._gateway_card.update_status("Running", "Streamable HTTP active", tone="ok")
+        else:
+            self._gateway_card.update_status("Stopped", "Not started (Phase 4)", tone="neutral")
+
+        if total_servers == 0:
+            self._servers_card.update_status("0", "No MCP servers configured", tone="neutral")
+            self._health_card.update_status(
+                "No Servers", "Add an MCP server to monitor", tone="neutral"
+            )
+        else:
+            noun = "server" if total_servers == 1 else "servers"
+            self._servers_card.update_status(
+                str(total_servers),
+                f"{enabled_servers} enabled of {total_servers} {noun}",
+                tone="accent",
+            )
+            health_tone: StatusTone = "ok" if running_servers > 0 else "neutral"
+            self._health_card.update_status(
+                f"{running_servers} / {total_servers} running",
+                "Process management enabled in Phase 3" if running_servers == 0 else "Active",
+                tone=health_tone,
+            )
+
+        active_conns = self._state.active_connections
+        self._connections_card.update_status(
+            str(active_conns),
+            "Active MCP sessions" if self._state.gateway_running else "Gateway inactive",
+            tone="ok" if active_conns > 0 else "neutral",
+        )
+
+        addr_state = "Listening" if self._state.gateway_running else "Localhost only — Inactive"
+        self._address_card.update_status(
+            self._state.settings.gateway.listening_address,
+            addr_state,
+            tone="ok" if self._state.gateway_running else "neutral",
+        )
+
+        self._refresh_recent_events()
+
+    def _refresh_recent_events(self) -> None:
+        while self._events_container.count():
+            item = self._events_container.takeAt(0)
+            if item is not None:
+                widget = item.widget()
+                if widget is not None:
+                    widget.hide()
+                    widget.setParent(None)
+                    widget.deleteLater()
+
+        recent = self._state.log_store.recent(limit=6)
+        if not recent:
+            empty = QLabel("No activity recorded yet.", self._events_card)
+            empty.setObjectName("CardBody")
+            self._events_container.addWidget(empty)
+            return
+
+        for entry in recent:
+            row_frame = QFrame(self._events_card)
+            row_frame.setObjectName("EventRow")
+            row_layout = QHBoxLayout(row_frame)
+            row_layout.setContentsMargins(12, 8, 12, 8)
+            row_layout.setSpacing(12)
+
+            ts_label = QLabel(entry.formatted_timestamp(), row_frame)
+            ts_label.setObjectName("MonospaceMuted")
+            ts_label.setFixedWidth(136)
+
+            sev_label = QLabel(entry.severity, row_frame)
+            sev_label.setObjectName(f"SeverityBadge_{entry.severity}")
+            sev_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            sev_label.setFixedWidth(68)
+
+            comp_label = QLabel(entry.component, row_frame)
+            comp_label.setObjectName("MetaKey")
+            comp_label.setFixedWidth(96)
+
+            msg_label = QLabel(entry.message, row_frame)
+            msg_label.setObjectName("MetaValue")
+            msg_label.setWordWrap(True)
+
+            row_layout.addWidget(ts_label)
+            row_layout.addWidget(sev_label)
+            row_layout.addWidget(comp_label)
+            row_layout.addWidget(msg_label, stretch=1)
+            self._events_container.addWidget(row_frame)
+
+    @property
+    def gateway_card(self) -> StatusCard:
+        """Expose gateway status card for inspection and testing."""
+        return self._gateway_card
+
+    @property
+    def servers_card(self) -> StatusCard:
+        """Expose configured servers status card for inspection and testing."""
+        return self._servers_card
+
+    @property
+    def connections_card(self) -> StatusCard:
+        """Expose active connections status card for inspection and testing."""
+        return self._connections_card
+
+    @property
+    def listening_address_card(self) -> StatusCard:
+        """Expose listening address status card for inspection and testing."""
+        return self._address_card

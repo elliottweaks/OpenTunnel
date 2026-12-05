@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -18,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from opentunnel import APP_NAME, __version__
 from opentunnel.gui.icons import create_app_icon, create_nav_icon
-from opentunnel.gui.theme import DARK_THEME
+from opentunnel.gui.widgets.status_card import StatusIndicatorDot, StatusTone
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,7 +27,6 @@ class NavigationSection:
     key: str
     label: str
     subtitle: str
-    planned_phase: str | None = None
 
 
 DEFAULT_SECTIONS: tuple[NavigationSection, ...] = (
@@ -36,63 +34,38 @@ DEFAULT_SECTIONS: tuple[NavigationSection, ...] = (
         key="dashboard",
         label="Dashboard",
         subtitle="Overview of gateway status, configured MCP servers, and recent events.",
-        planned_phase="Phase 2 — GUI Foundation",
     ),
     NavigationSection(
         key="servers",
         label="Servers",
-        subtitle="Configure, launch, monitor, and inspect local MCP servers.",
-        planned_phase="Phase 2 & Phase 3 — Server Management",
+        subtitle="Configure, inspect, and manage local MCP server definitions.",
     ),
     NavigationSection(
         key="connections",
         label="Connections",
         subtitle="Inspect active MCP client sessions, durations, and connection errors.",
-        planned_phase="Phase 4 — Gateway",
     ),
     NavigationSection(
         key="security",
         label="Security",
-        subtitle="Manage authentication tokens, OS keyring credentials, and gateway access.",
-        planned_phase="Phase 4 & Phase 5 — Security",
+        subtitle="Manage authentication credentials, gateway access, and security posture.",
     ),
     NavigationSection(
         key="logs",
         label="Activity Logs",
         subtitle="Search and filter structured, secret-safe application and server events.",
-        planned_phase="Phase 2 — GUI Foundation",
     ),
     NavigationSection(
         key="settings",
         label="Settings",
         subtitle="Configure gateway bindings, startup preferences, logging, and diagnostics.",
-        planned_phase="Phase 2 — GUI Foundation",
     ),
     NavigationSection(
         key="about",
         label="About OpenTunnel",
         subtitle="Runtime environment, version details, and open-source licence information.",
-        planned_phase=None,
     ),
 )
-
-
-class _StatusDot(QWidget):
-    """Small circular status indicator dot."""
-
-    def __init__(self, colour: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._colour = QColor(colour)
-        self.setFixedSize(10, 10)
-
-    def paintEvent(self, event: object) -> None:  # noqa: N802
-        del event
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._colour)
-        painter.drawEllipse(1, 1, 8, 8)
-        painter.end()
 
 
 class Sidebar(QFrame):
@@ -114,6 +87,9 @@ class Sidebar(QFrame):
         self._current_key = sections[0].key
         self._button_group = QButtonGroup(self)
         self._button_group.setExclusive(True)
+
+        self._gateway_dot: StatusIndicatorDot
+        self._gateway_subtitle: QLabel
 
         self._build_ui()
         self.select_section(self._current_key, emit_signal=False)
@@ -141,10 +117,6 @@ class Sidebar(QFrame):
 
         version_badge = QLabel(f"v{__version__}", self)
         version_badge.setObjectName("SidebarVersionBadge")
-        version_badge.setSizePolicy(
-            version_badge.sizePolicy().horizontalPolicy(),
-            version_badge.sizePolicy().verticalPolicy(),
-        )
 
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
@@ -189,14 +161,14 @@ class Sidebar(QFrame):
 
         layout.addStretch()
 
-        # Honest status footer reflecting actual Phase 1 runtime state
+        # Real gateway status footer
         footer = QFrame(self)
         footer.setObjectName("SidebarFooter")
         footer_layout = QHBoxLayout(footer)
         footer_layout.setContentsMargins(12, 10, 12, 10)
         footer_layout.setSpacing(10)
 
-        dot = _StatusDot(DARK_THEME.status_neutral, footer)
+        self._gateway_dot = StatusIndicatorDot("neutral", footer)
         footer_text = QVBoxLayout()
         footer_text.setContentsMargins(0, 0, 0, 0)
         footer_text.setSpacing(2)
@@ -204,13 +176,13 @@ class Sidebar(QFrame):
         footer_title = QLabel("Gateway", footer)
         footer_title.setObjectName("SidebarFooterTitle")
 
-        footer_subtitle = QLabel("Not started", footer)
-        footer_subtitle.setObjectName("SidebarFooterSubtitle")
+        self._gateway_subtitle = QLabel("Stopped", footer)
+        self._gateway_subtitle.setObjectName("SidebarFooterSubtitle")
 
         footer_text.addWidget(footer_title)
-        footer_text.addWidget(footer_subtitle)
+        footer_text.addWidget(self._gateway_subtitle)
 
-        footer_layout.addWidget(dot, alignment=Qt.AlignmentFlag.AlignTop)
+        footer_layout.addWidget(self._gateway_dot, alignment=Qt.AlignmentFlag.AlignTop)
         footer_layout.addLayout(footer_text)
         layout.addWidget(footer)
 
@@ -228,6 +200,11 @@ class Sidebar(QFrame):
         if emit_signal:
             button.setFocus(Qt.FocusReason.OtherFocusReason)
             self.section_selected.emit(key)
+
+    def set_gateway_status(self, subtitle: str, *, tone: StatusTone = "neutral") -> None:
+        """Update the sidebar footer's gateway status indicator."""
+        self._gateway_dot.set_tone(tone)
+        self._gateway_subtitle.setText(subtitle)
 
     def current_section(self) -> str:
         """Return the currently selected section key."""

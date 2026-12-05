@@ -1,0 +1,355 @@
+"""Modal dialogs for configuring, inspecting, and removing MCP servers."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from opentunnel.configuration.settings import ServerConfig, validate_server_config
+
+
+class ServerConfigDialog(QDialog):
+    """Modal dialog for adding or editing a validated MCP server configuration."""
+
+    def __init__(
+        self,
+        existing: ServerConfig | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._existing = existing
+        self._result: ServerConfig | None = None
+
+        self.setWindowTitle("Edit MCP Server" if existing else "Add MCP Server")
+        self.setMinimumWidth(560)
+        self.setModal(True)
+
+        self._build_ui()
+        if existing is not None:
+            self._populate(existing)
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(14)
+
+        heading = QLabel("Edit MCP Server" if self._existing else "Add MCP Server", self)
+        heading.setObjectName("CardTitle")
+        layout.addWidget(heading)
+
+        subtitle = QLabel(
+            "Commands are executed directly without shell interpolation. "
+            "Provide one argument per line.",
+            self,
+        )
+        subtitle.setObjectName("SectionSubtitle")
+        subtitle.setWordWrap(True)
+        layout.addWidget(subtitle)
+
+        self.error_label = QLabel("", self)
+        self.error_label.setObjectName("ErrorBanner")
+        self.error_label.setWordWrap(True)
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(10)
+
+        self.name_input = QLineEdit(self)
+        self.name_input.setPlaceholderText("e.g. Local Filesystem MCP")
+        form.addRow("Server Name", self.name_input)
+
+        self.transport_combo = QComboBox(self)
+        self.transport_combo.addItem("stdio (Local Subprocess)", "stdio")
+        form.addRow("Transport", self.transport_combo)
+
+        exec_row = QHBoxLayout()
+        exec_row.setContentsMargins(0, 0, 0, 0)
+        exec_row.setSpacing(8)
+        self.executable_input = QLineEdit(self)
+        self.executable_input.setPlaceholderText("e.g. python or C:\\path\\to\\server.exe")
+        browse_exec = QPushButton("Browse...", self)
+        browse_exec.setObjectName("SecondaryButton")
+        browse_exec.clicked.connect(self._browse_executable)
+        exec_row.addWidget(self.executable_input, stretch=1)
+        exec_row.addWidget(browse_exec)
+        form.addRow("Executable", exec_row)
+
+        self.args_input = QPlainTextEdit(self)
+        self.args_input.setPlaceholderText(
+            "One command-line argument per line\ne.g.\n-m\nmy_mcp_server"
+        )
+        self.args_input.setFixedHeight(84)
+        form.addRow("Arguments", self.args_input)
+
+        workdir_row = QHBoxLayout()
+        workdir_row.setContentsMargins(0, 0, 0, 0)
+        workdir_row.setSpacing(8)
+        self.workdir_input = QLineEdit(self)
+        self.workdir_input.setPlaceholderText("Optional working directory")
+        browse_dir = QPushButton("Browse...", self)
+        browse_dir.setObjectName("SecondaryButton")
+        browse_dir.clicked.connect(self._browse_workdir)
+        workdir_row.addWidget(self.workdir_input, stretch=1)
+        workdir_row.addWidget(browse_dir)
+        form.addRow("Working Directory", workdir_row)
+
+        self.enabled_checkbox = QCheckBox("Enabled", self)
+        self.enabled_checkbox.setChecked(True)
+        form.addRow("Status", self.enabled_checkbox)
+
+        layout.addLayout(form)
+
+        # Approved environment variables section
+        env_header = QHBoxLayout()
+        env_header.setContentsMargins(0, 4, 0, 0)
+        env_title = QLabel("Approved Environment Variables", self)
+        env_title.setObjectName("MetaValue")
+        add_env_btn = QPushButton("Add Variable", self)
+        add_env_btn.setObjectName("SecondaryButton")
+        add_env_btn.clicked.connect(self._add_env_row)
+        remove_env_btn = QPushButton("Remove Selected", self)
+        remove_env_btn.setObjectName("SecondaryButton")
+        remove_env_btn.clicked.connect(self._remove_selected_env_row)
+        env_header.addWidget(env_title)
+        env_header.addStretch()
+        env_header.addWidget(add_env_btn)
+        env_header.addWidget(remove_env_btn)
+        layout.addLayout(env_header)
+
+        env_note = QLabel(
+            "Only explicitly approved variables are passed to the server process. "
+            "Do not store gateway credentials or unrelated secrets here.",
+            self,
+        )
+        env_note.setObjectName("CardMeta")
+        env_note.setWordWrap(True)
+        layout.addWidget(env_note)
+
+        self.env_table = QTableWidget(0, 2, self)
+        self.env_table.setHorizontalHeaderLabels(["Variable Name", "Value"])
+        self.env_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.env_table.verticalHeader().setVisible(False)
+        self.env_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.env_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.env_table.setFixedHeight(110)
+        layout.addWidget(self.env_table)
+
+        # Dialog buttons
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 8, 0, 0)
+        buttons.setSpacing(10)
+        buttons.addStretch()
+
+        self.cancel_button = QPushButton("Cancel", self)
+        self.cancel_button.setObjectName("SecondaryButton")
+        self.cancel_button.clicked.connect(self.reject)
+
+        self.save_button = QPushButton("Save Server", self)
+        self.save_button.setObjectName("PrimaryButton")
+        self.save_button.setDefault(True)
+        self.save_button.clicked.connect(self._on_save_clicked)
+
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.save_button)
+        layout.addLayout(buttons)
+
+    def _populate(self, config: ServerConfig) -> None:
+        self.name_input.setText(config.name)
+        self.executable_input.setText(config.executable)
+        self.args_input.setPlainText("\n".join(config.arguments))
+        self.workdir_input.setText(config.working_directory or "")
+        self.enabled_checkbox.setChecked(config.enabled)
+        for key, value in config.env_vars.items():
+            row = self.env_table.rowCount()
+            self.env_table.insertRow(row)
+            self.env_table.setItem(row, 0, QTableWidgetItem(key))
+            self.env_table.setItem(row, 1, QTableWidgetItem(value))
+
+    def _browse_executable(self) -> None:
+        selected, _ = QFileDialog.getOpenFileName(self, "Select MCP Server Executable")
+        if selected:
+            self.executable_input.setText(selected)
+
+    def _browse_workdir(self) -> None:
+        selected = QFileDialog.getExistingDirectory(self, "Select Working Directory")
+        if selected:
+            self.workdir_input.setText(selected)
+
+    def _add_env_row(self) -> None:
+        row = self.env_table.rowCount()
+        self.env_table.insertRow(row)
+        self.env_table.setItem(row, 0, QTableWidgetItem(""))
+        self.env_table.setItem(row, 1, QTableWidgetItem(""))
+
+    def _remove_selected_env_row(self) -> None:
+        row = self.env_table.currentRow()
+        if row >= 0:
+            self.env_table.removeRow(row)
+
+    def _collect_env_vars(self) -> dict[str, str]:
+        env_vars: dict[str, str] = {}
+        for row in range(self.env_table.rowCount()):
+            key_item = self.env_table.item(row, 0)
+            val_item = self.env_table.item(row, 1)
+            key = key_item.text().strip() if key_item is not None else ""
+            val = val_item.text() if val_item is not None else ""
+            if key or val:
+                env_vars[key] = val
+        return env_vars
+
+    def _on_save_clicked(self) -> None:
+        raw_lines = self.args_input.toPlainText().splitlines()
+        arguments = tuple(line for line in raw_lines if line != "")
+        working_dir = self.workdir_input.text().strip() or None
+
+        candidate = ServerConfig(
+            name=self.name_input.text().strip(),
+            executable=self.executable_input.text().strip(),
+            arguments=arguments,
+            working_directory=working_dir,
+            env_vars=self._collect_env_vars(),
+            transport="stdio",
+            enabled=self.enabled_checkbox.isChecked(),
+            server_id=self._existing.server_id
+            if self._existing
+            else ServerConfig("x", "x").server_id,
+        )
+
+        try:
+            validate_server_config(candidate)
+        except ValueError as exc:
+            self.error_label.setText(str(exc))
+            self.error_label.show()
+            return
+
+        self.error_label.hide()
+        self._result = candidate
+        self.accept()
+
+    def result_config(self) -> ServerConfig | None:
+        """Return the validated ServerConfig if accepted, else None."""
+        return self._result
+
+
+class ServerDetailsDialog(QDialog):
+    """Read-only modal displaying a server's configuration without exposing env values."""
+
+    def __init__(self, config: ServerConfig, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Server Configuration — {config.name}")
+        self.setMinimumWidth(520)
+        self.setModal(True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(16)
+
+        title = QLabel(config.name, self)
+        title.setObjectName("CardTitle")
+        layout.addWidget(title)
+
+        card = QFrame(self)
+        card.setObjectName("SurfaceCard")
+        grid = QGridLayout(card)
+        grid.setContentsMargins(18, 16, 18, 16)
+        grid.setHorizontalSpacing(20)
+        grid.setVerticalSpacing(10)
+
+        env_keys = ", ".join(sorted(config.env_vars)) if config.env_vars else "None"
+        args_display = "\n".join(config.arguments) if config.arguments else "(none)"
+
+        rows: tuple[tuple[str, str], ...] = (
+            ("Server ID", config.server_id),
+            ("Transport", config.transport),
+            ("Enabled", "Yes" if config.enabled else "No"),
+            ("Executable", config.executable),
+            ("Arguments", args_display),
+            ("Working Directory", config.working_directory or "Default"),
+            ("Approved Env Keys", f"{env_keys} (values hidden)"),
+        )
+
+        for idx, (label_text, value_text) in enumerate(rows):
+            key_label = QLabel(label_text, card)
+            key_label.setObjectName("MetaKey")
+            val_label = QLabel(value_text, card)
+            val_label.setObjectName("MetaValue")
+            val_label.setWordWrap(True)
+            val_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            grid.addWidget(key_label, idx, 0, Qt.AlignmentFlag.AlignTop)
+            grid.addWidget(val_label, idx, 1, Qt.AlignmentFlag.AlignTop)
+
+        grid.setColumnStretch(1, 1)
+        layout.addWidget(card)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        close_btn = QPushButton("Close", self)
+        close_btn.setObjectName("PrimaryButton")
+        close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+
+
+class ConfirmRemoveDialog(QDialog):
+    """Confirmation dialog before deleting a configured MCP server."""
+
+    def __init__(self, server_name: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Remove MCP Server")
+        self.setMinimumWidth(420)
+        self.setModal(True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(14)
+
+        title = QLabel(f"Remove '{server_name}'?", self)
+        title.setObjectName("CardTitle")
+
+        body = QLabel(
+            "This removes the server definition from OpenTunnel. "
+            "No external executable files on disk will be deleted.",
+            self,
+        )
+        body.setObjectName("CardBody")
+        body.setWordWrap(True)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+
+        cancel_btn = QPushButton("Cancel", self)
+        cancel_btn.setObjectName("SecondaryButton")
+        cancel_btn.clicked.connect(self.reject)
+
+        confirm_btn = QPushButton("Remove Server", self)
+        confirm_btn.setObjectName("DangerButton")
+        confirm_btn.clicked.connect(self.accept)
+
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(confirm_btn)
+
+        layout.addWidget(title)
+        layout.addWidget(body)
+        layout.addLayout(btn_row)

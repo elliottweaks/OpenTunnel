@@ -1,198 +1,67 @@
-"""Main application window for OpenTunnel."""
+"""Main application window coordinating sidebar navigation and GUI pages."""
 
 from __future__ import annotations
 
-import platform
-import sys
-
-from PySide6 import __version__ as pyside_version
-from PySide6.QtCore import Qt, qVersion
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import (
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QMainWindow,
-    QStackedWidget,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QWidget
 
 from opentunnel import APP_NAME, __version__
+from opentunnel.application.events import AppState
+from opentunnel.gui.about import AboutPage
+from opentunnel.gui.connections import ConnectionsPage
+from opentunnel.gui.dashboard import DashboardPage
 from opentunnel.gui.icons import create_app_icon
-from opentunnel.gui.widgets.sidebar import DEFAULT_SECTIONS, NavigationSection, Sidebar
-
-
-class _FoundationSectionPage(QWidget):
-    """Initial section view showing honest development status without simulated data."""
-
-    def __init__(self, section: NavigationSection, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("SectionPage")
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 28, 32, 28)
-        layout.setSpacing(20)
-
-        header = QVBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(6)
-
-        title = QLabel(section.label, self)
-        title.setObjectName("SectionTitle")
-
-        subtitle = QLabel(section.subtitle, self)
-        subtitle.setObjectName("SectionSubtitle")
-        subtitle.setWordWrap(True)
-
-        header.addWidget(title)
-        header.addWidget(subtitle)
-        layout.addLayout(header)
-
-        card = QFrame(self)
-        card.setObjectName("SurfaceCard")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(24, 22, 24, 22)
-        card_layout.setSpacing(12)
-
-        badge_row = QHBoxLayout()
-        badge_row.setContentsMargins(0, 0, 0, 0)
-        badge = QLabel(section.planned_phase or "Available", card)
-        badge.setObjectName("PhaseBadge")
-        badge_row.addWidget(badge)
-        badge_row.addStretch()
-
-        card_title = QLabel(f"{section.label} module not yet active", card)
-        card_title.setObjectName("CardTitle")
-
-        card_body = QLabel(
-            "OpenTunnel is currently at Phase 1 (Project Foundation). "
-            "No placeholder statistics, simulated server states, or mock gateway "
-            "responses are shown here. Real controls and live state for this section "
-            "will appear once its underlying implementation phase is completed.",
-            card,
-        )
-        card_body.setObjectName("CardBody")
-        card_body.setWordWrap(True)
-
-        card_layout.addLayout(badge_row)
-        card_layout.addWidget(card_title)
-        card_layout.addWidget(card_body)
-
-        layout.addWidget(card)
-        layout.addStretch()
-
-
-class _AboutPage(QWidget):
-    """About OpenTunnel page displaying real runtime environment details."""
-
-    def __init__(self, section: NavigationSection, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("SectionPage")
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 28, 32, 28)
-        layout.setSpacing(20)
-
-        header = QVBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(6)
-
-        title = QLabel(section.label, self)
-        title.setObjectName("SectionTitle")
-
-        subtitle = QLabel(section.subtitle, self)
-        subtitle.setObjectName("SectionSubtitle")
-        subtitle.setWordWrap(True)
-
-        header.addWidget(title)
-        header.addWidget(subtitle)
-        layout.addLayout(header)
-
-        # Overview card
-        overview_card = QFrame(self)
-        overview_card.setObjectName("SurfaceCard")
-        overview_layout = QVBoxLayout(overview_card)
-        overview_layout.setContentsMargins(24, 22, 24, 22)
-        overview_layout.setSpacing(10)
-
-        overview_title = QLabel(f"{APP_NAME} v{__version__}", overview_card)
-        overview_title.setObjectName("CardTitle")
-
-        overview_body = QLabel(
-            "OpenTunnel is an open-source desktop application designed to manage, "
-            "connect, and securely expose Model Context Protocol (MCP) servers.",
-            overview_card,
-        )
-        overview_body.setObjectName("CardBody")
-        overview_body.setWordWrap(True)
-
-        overview_layout.addWidget(overview_title)
-        overview_layout.addWidget(overview_body)
-        layout.addWidget(overview_card)
-
-        # Runtime environment details card (real system values)
-        runtime_card = QFrame(self)
-        runtime_card.setObjectName("SurfaceCard")
-        runtime_layout = QVBoxLayout(runtime_card)
-        runtime_layout.setContentsMargins(24, 22, 24, 22)
-        runtime_layout.setSpacing(14)
-
-        runtime_title = QLabel("Runtime Environment", runtime_card)
-        runtime_title.setObjectName("CardTitle")
-        runtime_layout.addWidget(runtime_title)
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(24)
-        grid.setVerticalSpacing(10)
-
-        metadata_rows: tuple[tuple[str, str], ...] = (
-            ("Application Version", __version__),
-            ("Python Version", platform.python_version()),
-            ("PySide6 Version", pyside_version),
-            ("Qt Runtime", qVersion()),
-            ("Operating System", f"{platform.system()} {platform.release()}"),
-            ("Architecture", platform.machine()),
-            ("Executable", sys.executable),
-            ("Licence", "MIT License"),
-        )
-
-        for row_idx, (key, value) in enumerate(metadata_rows):
-            key_label = QLabel(key, runtime_card)
-            key_label.setObjectName("MetaKey")
-
-            value_label = QLabel(value, runtime_card)
-            value_label.setObjectName("MetaValue")
-            value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            value_label.setWordWrap(True)
-
-            grid.addWidget(key_label, row_idx, 0, Qt.AlignmentFlag.AlignTop)
-            grid.addWidget(value_label, row_idx, 1, Qt.AlignmentFlag.AlignTop)
-
-        grid.setColumnStretch(1, 1)
-        runtime_layout.addLayout(grid)
-        layout.addWidget(runtime_card)
-        layout.addStretch()
+from opentunnel.gui.logs import LogsPage
+from opentunnel.gui.security import SecurityPage
+from opentunnel.gui.servers import ServersPage
+from opentunnel.gui.settings import SettingsPage
+from opentunnel.gui.widgets.sidebar import DEFAULT_SECTIONS, Sidebar
+from opentunnel.logging.logger import LogEntry
 
 
 class MainWindow(QMainWindow):
-    """Top-level desktop window hosting the persistent sidebar and content stack."""
+    """Top-level desktop window hosting the persistent sidebar and section views."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        state: AppState | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(create_app_icon(32))
         self.setMinimumSize(960, 620)
-        self.resize(1160, 720)
+        self.resize(1180, 740)
 
-        self._pages: dict[str, QWidget] = {}
+        self.state = state or AppState()
         self.sidebar = Sidebar(DEFAULT_SECTIONS, self)
         self._stack = QStackedWidget(self)
         self._stack.setObjectName("ContentArea")
 
+        self.dashboard_page = DashboardPage(self.state, self._stack)
+        self.servers_page = ServersPage(self.state, self._stack)
+        self.connections_page = ConnectionsPage(self.state, self._stack)
+        self.security_page = SecurityPage(self.state, self._stack)
+        self.logs_page = LogsPage(self.state, self._stack)
+        self.settings_page = SettingsPage(self.state, self._stack)
+        self.about_page = AboutPage(self._stack)
+
+        self._pages: dict[str, QWidget] = {
+            "dashboard": self.dashboard_page,
+            "servers": self.servers_page,
+            "connections": self.connections_page,
+            "security": self.security_page,
+            "logs": self.logs_page,
+            "settings": self.settings_page,
+            "about": self.about_page,
+        }
+
         self._build_layout()
         self._connect_signals()
+        self._subscribe_state()
+        self._sync_sidebar_status()
+
+        self.state.log("INFO", "Application", f"Started {APP_NAME} v{__version__}.")
         self.navigate_to(DEFAULT_SECTIONS[0].key)
 
     def _build_layout(self) -> None:
@@ -204,13 +73,7 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
 
         for section in DEFAULT_SECTIONS:
-            page: QWidget
-            if section.key == "about":
-                page = _AboutPage(section, self._stack)
-            else:
-                page = _FoundationSectionPage(section, self._stack)
-            self._pages[section.key] = page
-            self._stack.addWidget(page)
+            self._stack.addWidget(self._pages[section.key])
 
         layout.addWidget(self.sidebar)
         layout.addWidget(self._stack, stretch=1)
@@ -218,11 +81,49 @@ class MainWindow(QMainWindow):
 
     def _connect_signals(self) -> None:
         self.sidebar.section_selected.connect(self._on_section_selected)
+        self.dashboard_page.navigate_requested.connect(self.navigate_to)
+        self.dashboard_page.add_server_requested.connect(self._on_quick_add_server)
+        self.servers_page.view_server_logs_requested.connect(self._on_view_server_logs)
+
+    def _subscribe_state(self) -> None:
+        self.state.on_servers_changed(self._on_state_updated)
+        self.state.on_settings_changed(self._on_state_updated)
+        self.state.log_store.add_listener(self._on_log_entry_added)
+
+    def _on_state_updated(self) -> None:
+        self.dashboard_page.refresh()
+        self.servers_page.refresh()
+        self.connections_page.refresh()
+        self.security_page.refresh()
+        self.settings_page.refresh()
+        self._sync_sidebar_status()
+
+    def _on_log_entry_added(self, entry: LogEntry) -> None:
+        del entry
+        self.dashboard_page.refresh()
+        self.logs_page.refresh()
+
+    def _sync_sidebar_status(self) -> None:
+        if self.state.gateway_running:
+            self.sidebar.set_gateway_status(
+                self.state.settings.gateway.listening_address,
+                tone="ok",
+            )
+        else:
+            self.sidebar.set_gateway_status("Stopped", tone="neutral")
 
     def _on_section_selected(self, section_key: str) -> None:
         page = self._pages.get(section_key)
         if page is not None:
             self._stack.setCurrentWidget(page)
+
+    def _on_quick_add_server(self) -> None:
+        self.navigate_to("servers")
+        self.servers_page.open_add_dialog()
+
+    def _on_view_server_logs(self, server_name: str) -> None:
+        self.logs_page.set_search_query(server_name)
+        self.navigate_to("logs")
 
     def navigate_to(self, section_key: str) -> None:
         """Navigate to a sidebar section by key."""
@@ -243,5 +144,7 @@ class MainWindow(QMainWindow):
         return widget
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
-        """Handle clean window shutdown."""
+        """Unregister UI listeners and handle clean window shutdown."""
+        self.state.log_store.remove_listener(self._on_log_entry_added)
+        self.state.log("INFO", "Application", f"Closing {APP_NAME}.")
         event.accept()

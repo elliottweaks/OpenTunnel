@@ -44,6 +44,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
+          python -m pip check
+
+      - name: Verify runtime-only installation (no dev extras)
+        shell: pwsh
+        run: |
+          python -m venv $env:RUNNER_TEMP\runtime-smoke-venv
+          & $env:RUNNER_TEMP\runtime-smoke-venv\Scripts\python.exe -m pip install --quiet .
+          & $env:RUNNER_TEMP\runtime-smoke-venv\Scripts\python.exe -m pip check
+          & $env:RUNNER_TEMP\runtime-smoke-venv\Scripts\python.exe -c "import opentunnel.main, opentunnel.gui.main_window; print('runtime-only import OK')"
+          Remove-Item -Recurse -Force $env:RUNNER_TEMP\runtime-smoke-venv
 
       - name: Run Ruff lint
         shell: pwsh

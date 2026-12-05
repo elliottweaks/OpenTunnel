@@ -45,6 +45,13 @@ dependencies = [
     "uvicorn>=0.31.1,<1.0.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/elliottweaks/OpenTunnel"
+Repository = "https://github.com/elliottweaks/OpenTunnel"
+Issues = "https://github.com/elliottweaks/OpenTunnel/issues"
+Changelog = "https://github.com/elliottweaks/OpenTunnel/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/elliottweaks/OpenTunnel/tree/main/docs"
+
 [project.optional-dependencies]
 dev = [
     "mypy>=2.0.0",

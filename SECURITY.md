@@ -49,7 +49,7 @@ Be aware of the following honest security boundaries in the current release:
 ## 3. Reporting a Security Vulnerability
 
 - **Do not** disclose potential security vulnerabilities in public issues, pull requests, or discussions before a fix is available.
-- Once a public repository and private reporting channel are configured, report vulnerabilities privately via GitHub's **Private Vulnerability Reporting** (*Security* tab -> *Report a vulnerability*) or the designated maintainer security contact published with the repository.
+- Report vulnerabilities privately via GitHub's [Private Vulnerability Reporting](https://github.com/elliottweaks/OpenTunnel/security/advisories/new) (*Security* tab -> *Report a vulnerability*).
 - Please include:
   - OpenTunnel version / commit hash, OS version, and Python version
   - Clear reproduction steps and affected component

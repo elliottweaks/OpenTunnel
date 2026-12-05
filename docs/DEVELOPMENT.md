@@ -42,9 +42,11 @@ OpenTunnel/
 
 ## 3. Development Environment Setup
 
-Create an isolated local virtual environment inside the repository and install OpenTunnel in editable mode with development dependencies:
+Clone the repository, create an isolated local virtual environment inside it, and install OpenTunnel in editable mode with development dependencies:
 
 ```powershell
+git clone https://github.com/elliottweaks/OpenTunnel.git
+cd OpenTunnel
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip

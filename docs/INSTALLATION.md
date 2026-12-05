@@ -17,9 +17,11 @@
 
 ## 2. Installation From Source
 
-Open a PowerShell terminal in the root directory of your local OpenTunnel checkout:
+Clone the repository and open a PowerShell terminal in the repository root:
 
 ```powershell
+git clone https://github.com/elliottweaks/OpenTunnel.git
+cd OpenTunnel
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip

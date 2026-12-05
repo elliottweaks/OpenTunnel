@@ -1,5 +1,7 @@
 # OpenTunnel
 
+[![CI](https://github.com/elliottweaks/OpenTunnel/actions/workflows/ci.yml/badge.svg)](https://github.com/elliottweaks/OpenTunnel/actions/workflows/ci.yml)
+
 OpenTunnel is an open-source Windows desktop application for managing local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) stdio servers and exposing their tools through an authenticated, localhost-only Streamable HTTP gateway.
 
 > **Early Developer Preview (`v0.1.0-alpha.1` / package version `0.1.0a1`):**
@@ -70,7 +72,7 @@ Real-time authenticated MCP sessions, active SSE streams, discrete HTTP request 
 
 - **Operating System:** Windows 11.
 - **Python:** Python `3.12` or later (`requires-python = ">=3.12"`).
-  - **Locally verified:** Full automated test suite (121 tests) executed on Windows 11 with Python `3.15.2`; static Python `3.12` compatibility enforced via `mypy` (`python_version = "3.12"`) and `ruff` (`target-version = "py312"`); full transitive `win_amd64` wheel resolution verified for Python `3.12`, `3.13`, `3.14`, and `3.15`.
+  - **Locally verified:** Full automated test suite (122 tests) executed on Windows 11 with Python `3.15.2`; static Python `3.12` compatibility enforced via `mypy` (`python_version = "3.12"`) and `ruff` (`target-version = "py312"`); full transitive `win_amd64` wheel resolution verified for Python `3.12`, `3.13`, `3.14`, and `3.15`.
   - **CI coverage:** [.github/workflows/ci.yml](.github/workflows/ci.yml) is configured to run Ruff, strict Mypy, and pytest on `windows-latest` across Python `3.12`, `3.13`, `3.14`, and `3.15`.
 - **Core Runtime Dependencies:** `PySide6>=6.12.0,<7.0.0`, `mcp>=2.3.0,<2.4.0`, `keyring>=25.0.0,<26.0.0`, `starlette>=0.48.0,<2.0.0`, `uvicorn>=0.31.1,<1.0.0`.
 - **Credential Storage:** Windows Credential Manager (`VaultSvc`) accessible for the current Windows user session.
@@ -81,9 +83,11 @@ Real-time authenticated MCP sessions, active SSE streams, discrete HTTP request 
 
 For full setup and troubleshooting instructions, see [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
-### 1. Install From a Local Checkout
+### 1. Clone and Install From Source
 
 ```powershell
+git clone https://github.com/elliottweaks/OpenTunnel.git
+cd OpenTunnel
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip

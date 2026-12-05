@@ -10,9 +10,11 @@ All participants are expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md
 
 For complete prerequisites, repository layout, virtual environment setup, and test commands, see the [Development Guide](docs/DEVELOPMENT.md).
 
-From a local checkout of the repository:
+Clone the repository and set up a local development environment:
 
 ```powershell
+git clone https://github.com/elliottweaks/OpenTunnel.git
+cd OpenTunnel
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip

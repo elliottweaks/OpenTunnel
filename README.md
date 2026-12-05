@@ -1,142 +1,147 @@
 # OpenTunnel
 
-OpenTunnel is an open-source desktop application for managing, connecting, and securely exposing local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) servers through an authenticated localhost Streamable HTTP gateway.
+OpenTunnel is an open-source Windows desktop application for managing local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) stdio servers and exposing their tools through an authenticated, localhost-only Streamable HTTP gateway.
 
-> **Project status:** Early development (`v0.1.0.dev0` — Phase 4: Authenticated MCP Streamable HTTP Gateway).
-> OpenTunnel is under active development and is **not** yet ready for production deployment. Standalone packaging (Phase 6) and public release polish (Phase 7) are still ahead.
-
----
-
-## Key Features
-
-- **Native Dark-Mode Desktop GUI (PySide6):** Persistent sidebar navigation across Dashboard, Servers, Connections, Security, Activity Logs, Settings, and About sections backed exclusively by real application state.
-- **Local Stdio MCP Server Management:** Add, edit, remove, start, stop, and restart local stdio MCP servers built with the official MCP Python SDK (`mcp>=2.0.0,<3.0.0`).
-- **Safe Subprocess Lifecycle:** Validates executables and working directories, executes commands without shell interpolation (`shell=False`), restricts subprocess environments to explicitly approved variables, detects unexpected crashes, performs periodic health checks, and cleans up Windows process trees on shutdown.
-- **Verbatim Tool Discovery & Live Change Notifications:** Initializes real MCP sessions, preserves tool descriptions, annotations, and JSON schemas verbatim, and emits `notifications/tools/list_changed` to connected HTTP clients when upstream servers start, stop, crash, or restart.
-- **Authenticated Streamable HTTP Gateway:** Runs an embedded Starlette + Uvicorn gateway using the official MCP SDK `StreamableHTTPSessionManager` with both aggregated (`/mcp`) and per-server (`/servers/{server_id}/mcp`) endpoints plus authenticated `/health`.
-- **Windows Credential Manager Authentication:** Generates 256-bit cryptographically random `ot_` bearer tokens, stores only salted SHA-256 digests in the OS keyring (never in `config.json`, backups, or logs), reveals newly created tokens once in a scrubbed modal dialog, and terminates all active sessions and SSE streams on token rotation or revocation.
-- **Explicit Session Isolation & Local Security Hardening:** Enforces loopback-only binding (`127.0.0.1` or loopback-verified `localhost`), exact `Host` and `Origin` header validation, streaming request-body size limits (1 MiB default, 4 MiB max), and strict cross-route / cross-server session ownership validation on every `GET`, `POST`, and `DELETE` request.
-- **Live Connection Monitoring & Activity Logs:** Tracks active MCP sessions, active SSE streams, discrete HTTP request metrics, and bounded historical sessions separately, alongside searchable secret-redacted activity logs and non-secret configuration backup/restore.
+> **Early Developer Preview (`v0.1.0.dev0` — targeting `v0.1.0-alpha.1`):**
+> OpenTunnel is under active development, has **not** undergone an independent external security audit, and is **not** recommended for production use. Standalone Windows executables/installers (PyInstaller) are **not yet available**; installation currently requires Python 3.12+ from source.
 
 ---
 
-## Architecture Overview
+## Current Limitations (Read First)
 
-OpenTunnel separates desktop presentation, application state, subprocess lifecycle, official MCP protocol handling, HTTP gateway security, and credential storage into independent layers:
-
-```text
-src/opentunnel/
-├── application/     # Decoupled AppState, observers, and AsyncRuntimeBridge worker loop
-├── configuration/   # Typed settings schemas, validation, atomic JSON storage, backup/restore
-├── core/            # ServerManager, HealthMonitor, ConnectionManager, runtime models
-├── gateway/         # Starlette/Uvicorn server, pure-ASGI security middleware, SessionRegistry, routes
-├── gui/             # PySide6 MainWindow, Dashboard, Servers, Connections, Security, Logs, Settings, About
-│   └── widgets/     # Sidebar, status cards, server cards, token reveal & configuration dialogs
-├── logging/         # Structured, secret-redacted Activity Log store
-├── mcp/             # Official MCP SDK stdio client, tool discovery, McpProxy, SDK compat layer
-├── security/        # KeyringCredentialStore, TokenAuthenticator, localhost network policy
-└── main.py          # Desktop application entry point
-```
-
-For full module responsibilities, ASGI middleware ordering, and lifecycle details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- **Localhost-only gateway:** Binds exclusively to `127.0.0.1` (or DNS-verified loopback `localhost`). Public internet exposure, TLS termination, NAT traversal, and remote tunnelling are **not** implemented.
+- **Tools-only MCP proxying:** Only MCP `tools` (and `notifications/tools/list_changed`) are proxied and advertised. Upstream `resources` and `prompts` proxying is planned for a future release.
+- **Stdio upstream servers only:** Managed upstream MCP servers currently use local stdio transport.
+- **Windows 11 initial target:** Built and tested on Windows 11 with Windows Credential Manager and Windows NTFS ACLs. Linux and macOS support is planned for later releases.
+- **No standalone executable yet:** Running OpenTunnel currently requires a local Python 3.12+ environment; PyInstaller packaging is planned for a future phase.
+- **Pinned MCP SDK series:** OpenTunnel currently requires `mcp>=2.3.0,<2.4.0` because gateway session coordination verifies `2.3.x` transport lifecycle internals at startup.
 
 ---
 
-## Supported Platforms & Python Versions
+## Screenshots
 
-- **Operating System:** Windows 11 (initial target platform; Linux and macOS support is planned for a future phase).
-- **Python:** Python `3.12+` (`requires-python = ">=3.12"`).
-  - **CI Matrix:** Configured in [.github/workflows/ci.yml](.github/workflows/ci.yml) to install and run Ruff, strict Mypy, and the complete pytest suite on Windows across Python `3.12`, `3.13`, `3.14`, and `3.15`.
-  - **Dependency Compatibility:** All direct and transitive runtime and dev dependencies (`PySide6>=6.12.0,<7.0.0`, `mcp>=2.0.0,<3.0.0`, `keyring>=25.0.0,<26.0.0`, `starlette>=0.48.0,<2.0.0`, `uvicorn>=0.31.1,<1.0.0`) publish official `win_amd64` / `py3-none-any` wheels for Python `3.12`–`3.15`.
-- **Credential Storage:** Windows Credential Manager (via `keyring`). OpenTunnel fails closed if the OS keyring backend is unavailable and never falls back to plaintext files.
+All screenshots below are captured from the running OpenTunnel desktop application with the bundled stdio example server (`examples/example_mcp_server.py`), the live Streamable HTTP gateway on `127.0.0.1:8765`, and an active authenticated MCP client session.
+
+### Dashboard
+Live gateway controls, server health, active MCP sessions, active SSE streams, listening address, and recent activity events:
+
+![OpenTunnel Dashboard](docs/images/dashboard.png)
+
+### Servers
+Local stdio MCP server configuration, lifecycle controls, discovered tool count, and inspection:
+
+![OpenTunnel Servers](docs/images/servers.png)
+
+### Security
+Windows Credential Manager health, salted SHA-256 bearer-token lifecycle, localhost access policy, and security guidance:
+
+![OpenTunnel Security](docs/images/security.png)
+
+### Connections
+Real-time authenticated MCP sessions, active SSE streams, discrete HTTP request metrics, and historical session view:
+
+![OpenTunnel Connections](docs/images/connections.png)
 
 ---
 
-## Installation & Development Setup
+## Implemented Features vs. Future Roadmap
 
-Clone the repository, create a local virtual environment, and install OpenTunnel in editable mode:
+### Implemented Today
+- **Native PySide6 Dark-Mode Desktop UI:** Persistent sidebar across Dashboard, Servers, Connections, Security, Activity Logs, Settings, and About OpenTunnel.
+- **Local Stdio MCP Server Management:** Add, edit, remove, start, stop, and restart stdio MCP servers without shell interpolation (`shell=False`), with path validation, allowlisted environment variables, periodic health checks, unexpected termination detection, and Windows Job Object process-tree cleanup via the official MCP SDK.
+- **Protected Subprocess Stderr Capture:** Subprocess stderr logs are stored under `%LOCALAPPDATA%\OpenTunnel\runtime\` with verified current-user-only protected Windows NTFS DACLs (fail-closed if ACL setup or verification fails) and abandoned log cleanup on startup.
+- **Verbatim Tool Discovery & Live Notifications:** Preserves tool titles, descriptions, annotations, and JSON input/output schemas verbatim, and delivers `notifications/tools/list_changed` when upstream servers start, stop, crash, or restart.
+- **Authenticated Streamable HTTP Gateway:** Embedded Starlette + Uvicorn gateway built on the official MCP SDK `StreamableHTTPSessionManager` exposing `/mcp`, `/servers/{server_id}/mcp`, and `/health`.
+- **Windows Credential Manager Authentication:** 256-bit `ot_` bearer tokens stored exclusively as salted SHA-256 digests in Windows Credential Manager via `keyring`, with fail-closed startup, one-time token reveal (`TokenRevealDialog`), and immediate termination of active sessions and SSE streams on token rotation or revocation.
+- **Local Security Hardening & Resource Limits:** Exact port-bound `Host`/`Origin` validation, foreign CORS preflight rejection, conflicting `Content-Length` + `Transfer-Encoding` rejection, streaming request-body limits (1 MiB default, 4 MiB max), explicit cross-route `SessionRegistry` isolation, configurable active session cap (default `128`), SDK-coordinated idle-session expiry, and bounded rejection log coalescing.
+- **Atomic Configuration & Safe Backups:** Atomic JSON writes to `%LOCALAPPDATA%\OpenTunnel\config.json`, `2 MiB` file-size ceiling, corrupt-file quarantine recovery, and configuration backup export that excludes server `env_vars` values by default.
+
+### Planned Future Features (Not Yet Implemented)
+- Standalone Windows executable / installer packaging (PyInstaller).
+- Upstream MCP `resources` and `prompts` proxying.
+- Additional upstream MCP transports beyond stdio.
+- Keyring-backed secret storage for sensitive upstream server environment variables.
+- Linux and macOS platform support.
+- Separate security-reviewed design before any future remote/TLS access.
+
+---
+
+## Requirements & Compatibility
+
+- **Operating System:** Windows 11.
+- **Python:** Python `3.12` or later (`requires-python = ">=3.12"`).
+  - **Locally verified:** Full automated test suite (121 tests) executed on Windows 11 with Python `3.15.2`; static Python `3.12` compatibility enforced via `mypy` (`python_version = "3.12"`) and `ruff` (`target-version = "py312"`); full transitive `win_amd64` wheel resolution verified for Python `3.12`, `3.13`, `3.14`, and `3.15`.
+  - **CI coverage:** [.github/workflows/ci.yml](.github/workflows/ci.yml) is configured to run Ruff, strict Mypy, and pytest on `windows-latest` across Python `3.12`, `3.13`, `3.14`, and `3.15`.
+- **Core Runtime Dependencies:** `PySide6>=6.12.0,<7.0.0`, `mcp>=2.3.0,<2.4.0`, `keyring>=25.0.0,<26.0.0`, `starlette>=0.48.0,<2.0.0`, `uvicorn>=0.31.1,<1.0.0`.
+- **Credential Storage:** Windows Credential Manager (`VaultSvc`) accessible for the current Windows user session.
+
+---
+
+## Quick Start
+
+For full setup and troubleshooting instructions, see [docs/INSTALLATION.md](docs/INSTALLATION.md).
+
+### 1. Install From a Local Checkout
 
 ```powershell
-git clone https://github.com/<owner>/OpenTunnel.git
-cd OpenTunnel
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install -e ".[dev]"
-```
-
-For runtime-only installation (without test/lint tools):
-
-```powershell
 python -m pip install -e .
 ```
 
-### Launching OpenTunnel
+To include test, lint, and type-checking tools:
 
-With `.venv` activated:
+```powershell
+python -m pip install -e ".[dev]"
+```
+
+### 2. Launch OpenTunnel
 
 ```powershell
 python -m opentunnel
 ```
 
-Or via the installed GUI entry point:
+Or using the installed GUI entry point:
 
 ```powershell
 opentunnel
 ```
 
----
+### 3. Add a Local Stdio MCP Server
 
-## Quick Start Guide
+OpenTunnel bundles a real stdio MCP server at [examples/example_mcp_server.py](examples/example_mcp_server.py):
 
-### 1. Add and Start a Local MCP Server
+1. Open **Servers** -> **Add Server**.
+2. Name the server (for example, `Example MCP Server`).
+3. Set **Executable** to your `.venv\Scripts\python.exe` path (or `python` when `.venv` is activated).
+4. Add `examples/example_mcp_server.py` under **Arguments**.
+5. Set **Working Directory** to the root of your OpenTunnel checkout.
+6. Click **Save**, then click **Start** to initialize the MCP session and discover its tools (`echo`, `add_numbers`, `server_info`, `failing_tool`).
 
-OpenTunnel includes a real stdio MCP server built with the official MCP Python SDK at [examples/example_mcp_server.py](examples/example_mcp_server.py).
+### 4. Generate a Gateway Bearer Token
 
-1. Open **Servers** in the sidebar and click **Add Server**.
-2. Enter a server name (for example, `Example MCP`).
-3. Set **Executable** to your virtual environment Python binary (for example, `C:\path\to\OpenTunnel\.venv\Scripts\python.exe`).
-4. Add `examples/example_mcp_server.py` under **Arguments** (one argument per line).
-5. Set **Working Directory** to the root of your `OpenTunnel` checkout.
-6. Optionally add an approved environment variable such as `OPENTUNNEL_DEMO_TAG=local-dev`.
-7. Click **Save**, then click **Start** on the server card.
+1. Open **Security** and verify **Credential Storage: Available (OS keyring)** is green.
+2. Click **Generate Token**, copy the `ot_...` token from the one-time reveal dialog, and click **Done**.
+3. Open **Dashboard** and click **Start Gateway**.
 
-OpenTunnel launches the server with `shell=False`, initializes an MCP session, and discovers its four real tools: `echo`, `add_numbers`, `server_info`, and `failing_tool`.
-
-### 2. Generate a Gateway Bearer Token
-
-1. Open **Security** in the sidebar.
-2. Confirm **Credential Storage: Available (OS keyring)** shows a green indicator.
-3. Click **Generate Token**.
-4. Copy the generated `ot_...` token from the one-time **Gateway Token Generated** dialog and click **Done**.
-
-OpenTunnel stores only a salted SHA-256 digest in Windows Credential Manager. Once the dialog closes, the plaintext token is scrubbed from memory and cannot be displayed again. Use **Rotate Token** to issue a new token (which immediately terminates active sessions and SSE streams) or **Revoke Token** to stop the gateway and delete the stored credential.
-
-### 3. Start and Stop the HTTP Gateway
-
-1. Open **Dashboard** in the sidebar.
-2. Click **Start Gateway**.
-3. Confirm **Gateway Status** changes to `Running` and note the **Listening Address** (default `127.0.0.1:8765`, configurable under **Settings**).
-4. Monitor active MCP sessions, active SSE streams, and HTTP request totals in real time on **Dashboard** and **Connections**.
-5. Click **Stop Gateway** at any time to stop accepting requests, terminate active sessions and SSE streams, and release the listening socket.
+> **Clipboard notice:** OpenTunnel scrubs the plaintext token from its dialog when closed, but copying a token places it in the Windows clipboard (and Windows Clipboard History if enabled by Windows) until overwritten.
 
 ---
 
-## Connecting an MCP Client
+## Gateway Endpoints & Connecting an MCP Client
 
-### Endpoints
+All endpoints bind exclusively to localhost (default `127.0.0.1:8765`, configurable under **Settings**; changing the port while running requires a manual gateway restart) and require `Authorization: Bearer <token>` on every request:
 
-All gateway endpoints bind exclusively to localhost and require `Authorization: Bearer <token>` on every request:
+| Endpoint | HTTP Methods | Behaviour | Tool Naming |
+|---|---|---|---|
+| `http://127.0.0.1:8765/mcp` | `GET`, `POST`, `DELETE` | Aggregated Streamable HTTP MCP endpoint across all running upstream servers | Deterministic `<server_slug>__<tool_name>` (e.g. `example_mcp_server__echo`) |
+| `http://127.0.0.1:8765/servers/{server_id}/mcp` | `GET`, `POST`, `DELETE` | Per-server Streamable HTTP MCP endpoint scoped to one upstream server | Original unmodified tool names (e.g. `echo`) |
+| `http://127.0.0.1:8765/health` | `GET` | Authenticated JSON health status (`status`, `running_servers`, `active_sessions`, `active_sse_streams`) | N/A |
 
-| Endpoint | Purpose | Tool Naming |
-|---|---|---|
-| `http://127.0.0.1:8765/mcp` | Aggregated Streamable HTTP MCP endpoint exposing all running upstream servers | Deterministic namespacing: `<server_slug>__<tool_name>` (e.g., `example_mcp__echo`) |
-| `http://127.0.0.1:8765/servers/{server_id}/mcp` | Per-server Streamable HTTP MCP endpoint scoped to a single upstream server | Original unmodified tool names (e.g., `echo`) |
-| `http://127.0.0.1:8765/health` | Authenticated JSON health endpoint (`GET`) | N/A |
+Every initialized `Mcp-Session-Id` is strictly bound to its originating endpoint, routing scope, and active token generation; cross-route or post-rotation reuse returns `404` or `401`.
 
-Every initialized MCP session is strictly bound to its originating endpoint, routing scope, and token generation. Attempting to reuse a `Mcp-Session-Id` across `/mcp` and `/servers/{server_id}/mcp` or across different server routes is rejected with `404`.
-
-### Example: Official MCP Python SDK Client
+### Python MCP Client Example
 
 ```python
 import asyncio
@@ -157,51 +162,69 @@ async def main() -> None:
         ClientSession(streams[0], streams[1]) as session,
     ):
         await session.initialize()
-
         tools = await session.list_tools()
-        print("Discovered tools:", [tool.name for tool in tools.tools])
+        print("Tools:", [tool.name for tool in tools.tools])
 
-        result = await session.call_tool("example_mcp__echo", {"message": "Hello from OpenTunnel"})
-        print("Echo result:", result.content)
+        result = await session.call_tool(
+            "example_mcp_server__echo",
+            {"message": "Hello from OpenTunnel"},
+        )
+        print("Result:", result.content)
 
 
 if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-### Example: Authenticated Health Check
+### Authenticated Health Check Example
 
 ```powershell
 $env:OPENTUNNEL_TOKEN = "<your-generated-token>"
 Invoke-RestMethod -Uri "http://127.0.0.1:8765/health" -Headers @{ Authorization = "Bearer $env:OPENTUNNEL_TOKEN" }
 ```
 
-### Configuration File Location & Non-Secret Format
+---
 
-OpenTunnel stores non-secret JSON configuration in `%APPDATA%\OpenTunnel\config.json` (on Windows) using atomic writes. Bearer tokens and credential hashes are **never** written to `config.json` or configuration backups. Example structure:
+## Configuration & Safe Backups
 
+- **Live configuration location (Windows):** `%LOCALAPPDATA%\OpenTunnel\config.json` (written atomically via temp file + `os.replace`, capped at `2 MiB` on load, with automatic `.corrupt.<timestamp>.bak` quarantine on invalid JSON).
+- **Gateway tokens:** Stored **only** as salted SHA-256 digests in Windows Credential Manager—never written to `config.json`, backups, diagnostics, or logs.
+- **Upstream server environment variables (`env_vars`):**
+  - Live `config.json` stores each configured server's approved `env_vars` locally on disk so servers can launch with their configured variables.
+  - **Default configuration backups exclude all `env_vars` values**, writing `"env_vars": {}` and preserving only variable names under `"excluded_env_var_names"` so exporting or sharing a backup does not leak third-party API keys.
+  - When restoring a backup that excluded environment variables, OpenTunnel warns you explicitly and lists the affected servers and variable names so you can re-enter those values manually.
+
+### Valid `config.json` Schema Example
+
+<!-- opentunnel:config-example -->
 ```json
 {
   "schema_version": 1,
-  "gateway": {
-    "host": "127.0.0.1",
-    "port": 8765
+  "settings": {
+    "gateway": {
+      "host": "127.0.0.1",
+      "port": 8765,
+      "require_authentication": true
+    },
+    "logging": {
+      "level": "INFO",
+      "max_entries": 1000
+    },
+    "start_minimized": false,
+    "auto_start_servers": false,
+    "theme": "dark"
   },
-  "log_level": "INFO",
-  "max_log_entries": 500,
-  "auto_start_servers": false,
-  "theme": "dark",
   "servers": [
     {
       "server_id": "srv_example01",
-      "name": "Example MCP",
-      "transport": "stdio",
-      "executable": "C:\\path\\to\\OpenTunnel\\.venv\\Scripts\\python.exe",
+      "name": "Example MCP Server",
+      "executable": "python",
       "arguments": ["examples/example_mcp_server.py"],
-      "working_directory": "C:\\path\\to\\OpenTunnel",
-      "environment": {
+      "working_directory": null,
+      "env_vars": {
         "OPENTUNNEL_DEMO_TAG": "local-dev"
       },
+      "transport": "stdio",
       "enabled": true
     }
   ]
@@ -210,58 +233,14 @@ OpenTunnel stores non-secret JSON configuration in `%APPDATA%\OpenTunnel\config.
 
 ---
 
-## Security Policy & Windows Credential Manager
+## Documentation
 
-- **Localhost-Only Binding:** The gateway only permits `127.0.0.1` or loopback-verified `localhost`. Binding to `0.0.0.0`, `::`, LAN IPs, or external hostnames is refused at both the configuration layer and the gateway engine layer.
-- **Mandatory Authentication:** Every endpoint—including `/health`—requires a valid bearer token verified via constant-time `hmac.compare_digest` against a salted SHA-256 digest stored in Windows Credential Manager.
-- **DNS Rebinding & Local Request Hardening:** Exact `Host` and `Origin` header validation (port-bound to the active localhost port), CORS preflight rejection for foreign origins, and streaming request-body size enforcement protect against cross-origin browser attacks.
-- **Untrusted Subprocess Awareness:** Each configured MCP server executes locally with your Windows user privileges. Only configure MCP servers you trust, and grant only the specific environment variables each server needs.
-- **Windows Credential Manager Requirement:** Ensure the Windows Credential Manager service (`VaultSvc`) is accessible for your user session. If credential storage becomes unavailable, OpenTunnel blocks token changes and refuses gateway startup until storage is healthy again (**Security -> Retry Keyring Check**).
-
-For the full threat model and vulnerability reporting instructions, see [SECURITY.md](SECURITY.md).
-
----
-
-## Troubleshooting
-
-- **Gateway refuses to start ("Gateway authentication token is not configured"):** Open **Security** and click **Generate Token** first.
-- **Gateway refuses to start ("Failed to bind 127.0.0.1:8765"):** Another local process is using that port. Change the port under **Settings -> Gateway Configuration** (range `1024`–`65535`) and save.
-- **Keyring unavailable banner on Security page:** Verify Windows Credential Manager is unlocked and accessible for your Windows account, then click **Retry Keyring Check**.
-- **`401 Unauthorized` from MCP client:** Confirm you are sending `Authorization: Bearer ot_...` with the current token. If you rotated or revoked the token, update your client with the newly generated token.
-- **`404 Session not found` on MCP client requests:** A `Mcp-Session-Id` is bound to the exact endpoint (`/mcp` or `/servers/{server_id}/mcp`) and token generation where it was initialized. Re-initialize the MCP session after a gateway restart or token rotation.
-- **Upstream server fails to start:** Open **Activity Logs** (or click **View Logs** on the server card) to inspect redacted stderr/validation diagnostics, and verify the executable path and working directory exist.
-
----
-
-## Testing & Contributing
-
-Run the full quality and test suite locally:
-
-```powershell
-ruff check .
-ruff format --check .
-mypy
-pytest -v
-```
-
-To run GUI tests headlessly (matching CI):
-
-```powershell
-$env:QT_QPA_PLATFORM = "offscreen"
-pytest -v
-```
-
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
-
----
-
-## Current Project Limitations
-
-- **Localhost-only MVP:** Public internet exposure, TLS termination, NAT traversal, and remote tunnelling are intentionally not implemented.
-- **Tools-only MCP proxying:** The gateway currently advertises and proxies MCP `tools` (including `tools.listChanged` notifications). Upstream `resources` and `prompts` proxying is not yet implemented and is intentionally not advertised in server capabilities.
-- **Stdio upstreams only:** Configured upstream MCP servers currently use stdio transport; additional upstream transports are planned for future releases.
-- **Windows 11 focus:** Current development and CI target Windows 11 with Windows Credential Manager. Linux and macOS support is planned for later releases.
-- **Standalone packaging pending:** PyInstaller executable/installer packaging is scheduled for Phase 6.
+- [Installation & Usage Guide](docs/INSTALLATION.md) — Prerequisites, setup, token lifecycle, client connection, and troubleshooting.
+- [Architecture Reference](docs/ARCHITECTURE.md) — Module layers, ASGI middleware pipeline, session coordination, and shutdown lifecycle.
+- [Security Policy](SECURITY.md) — Implemented controls, threat model, known limitations, and disclosure guidance.
+- [Development Guide](docs/DEVELOPMENT.md) — Dev environment, test suites, offscreen GUI testing, Ruff, strict Mypy, and security rules.
+- [Contributing Guidelines](CONTRIBUTING.md) — Coding standards and contribution checklist.
+- [Changelog](CHANGELOG.md) — Release history.
 
 ---
 

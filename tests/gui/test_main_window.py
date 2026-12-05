@@ -85,6 +85,10 @@ def test_about_page_displays_real_runtime_information(qtbot: QtBot) -> None:
     assert platform.python_version() in values
     assert "MIT License" in values
 
+    all_text = "\n".join(label.text() for label in window.current_page().findChildren(QLabel))
+    assert "developer preview" in all_text.lower()
+    assert "Phase 4" not in all_text
+
 
 def test_unknown_section_raises_key_error(qtbot: QtBot) -> None:
     """Navigating to a non-existent section fails explicitly."""

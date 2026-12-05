@@ -78,18 +78,18 @@ class AboutPage(QWidget):
         overview_body.setObjectName("CardBody")
         overview_body.setWordWrap(True)
 
-        phase_note = QLabel(
-            "Current development stage: Phase 4 — Authenticated MCP Streamable HTTP Gateway. "
-            "Local stdio MCP servers, Windows Credential Manager bearer tokens, Streamable HTTP "
-            "routing, and live connection monitoring are active.",
+        release_note = QLabel(
+            "Early-stage open-source developer preview (localhost-only). Supports local stdio "
+            "MCP servers, Windows Credential Manager bearer-token authentication, Streamable HTTP "
+            "routing, and live connection monitoring. Not yet recommended for production use.",
             overview_card,
         )
-        phase_note.setObjectName("CardMeta")
-        phase_note.setWordWrap(True)
+        release_note.setObjectName("CardMeta")
+        release_note.setWordWrap(True)
 
         overview_layout.addWidget(overview_title)
         overview_layout.addWidget(overview_body)
-        overview_layout.addWidget(phase_note)
+        overview_layout.addWidget(release_note)
         layout.addWidget(overview_card)
 
         # Runtime environment details card

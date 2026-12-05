@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from opentunnel.configuration.storage import (
     ConfigSnapshot,
     ConfigStorage,
     ConfigurationSizeError,
+    deserialize_snapshot,
 )
 
 
@@ -240,3 +242,54 @@ def test_config_and_backup_enforce_max_file_size_boundaries(tmp_path: Path) -> N
     assert live_result.corrupt_backup_path is not None
     assert live_result.corrupt_backup_path.exists()
     assert live_result.snapshot.settings == AppSettings()
+
+
+def test_readme_config_example_matches_real_configuration_loader(tmp_path: Path) -> None:
+    """The documented JSON config example in README.md parses cleanly with deserialize_snapshot."""
+    readme_path = Path(__file__).resolve().parents[2] / "README.md"
+    readme_text = readme_path.read_text(encoding="utf-8")
+
+    # Ensure README documents the real Windows %LOCALAPPDATA% path, not %APPDATA%
+    assert r"%LOCALAPPDATA%\OpenTunnel\config.json" in readme_text
+    assert r"%APPDATA%\OpenTunnel\config.json" not in readme_text
+
+    match = re.search(
+        r"<!--\s*opentunnel:config-example\s*-->\s*```json\s*(\{.*?\})\s*```",
+        readme_text,
+        flags=re.DOTALL,
+    )
+    assert match is not None, (
+        "README.md must contain a marked <!-- opentunnel:config-example --> block"
+    )
+
+    raw_json = match.group(1)
+    decoded = json.loads(raw_json)
+    snapshot = deserialize_snapshot(decoded)
+
+    assert snapshot.schema_version == 1
+    assert snapshot.settings.gateway.host == "127.0.0.1"
+    assert snapshot.settings.gateway.port == 8765
+    assert snapshot.settings.gateway.require_authentication is True
+    assert snapshot.settings.logging.level == "INFO"
+    assert snapshot.settings.logging.max_entries == 1000
+    assert snapshot.settings.start_minimized is False
+    assert snapshot.settings.auto_start_servers is False
+    assert snapshot.settings.theme == "dark"
+    assert len(snapshot.servers) == 1
+    server = snapshot.servers[0]
+    assert server.server_id == "srv_example01"
+    assert server.name == "Example MCP Server"
+    assert server.executable == "python"
+    assert server.arguments == ("examples/example_mcp_server.py",)
+    assert server.working_directory is None
+    assert server.env_vars == {"OPENTUNNEL_DEMO_TAG": "local-dev"}
+    assert server.transport == "stdio"
+    assert server.enabled is True
+
+    # Also prove end-to-end ConfigStorage.load() accepts the documented JSON verbatim
+    config_file = tmp_path / "config.json"
+    config_file.write_text(raw_json, encoding="utf-8")
+    loaded = ConfigStorage(config_file).load()
+    assert loaded.loaded_from_disk is True
+    assert loaded.warning is None
+    assert loaded.snapshot == snapshot
